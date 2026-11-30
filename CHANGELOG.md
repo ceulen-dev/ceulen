@@ -1712,3 +1712,29 @@ Wave 1: first two production modules merged into the bundle.
 ## 0.1.0 — 2026-09-21
 
 Name reservation + bundle scaffold.
+## 0.33.0 — 2026-11-30
+
+**Pi 1.7.0 compatibility.** Audited surface by surface by diffing the two
+installed trees (1.6.1 against the managed 1.7.0 release).
+
+- **Peer range** `>=0.99.1 <1.7.0` → `>=0.99.1 <1.8.0` for
+  `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui`; the lockfile
+  now resolves both to 1.7.0.
+- **One dead pi-settings row removed.** pi 1.7.0 deleted install telemetry
+  entirely — the `/api/report-install` endpoint, the `enableInstallTelemetry`
+  setting, and `getEnableInstallTelemetry()`/`setEnableInstallTelemetry()`.
+  `/config` carried a `pi.enableInstallTelemetry` row whose getter ran at
+  group-build time, so on 1.7.0 the whole pi-settings section threw and fell
+  into the **Failed sections** tab. The row is gone; stock `/settings` dropped
+  its own `install-telemetry` row in the same release, so this restores parity
+  rather than losing a control. A stale `enableInstallTelemetry` key in a
+  user's settings.json is ignored by pi.
+- **Everything else verified unchanged.** `dist/core/extensions/` (types,
+  runner, loader) is byte-identical, as are resource-loader, package-manager,
+  theme-schema, trust-manager, agent-session, model-runtime, model-registry and
+  RPC mode. Root exports have zero diff; all 44 `SettingsManager` getters and
+  49 setters `/config` uses still exist (only the telemetry pair is gone).
+  pi-tui 1.7.0 adds program-resume (OSC 7577) reporting — additive; every
+  symbol ceulen imports is present, and so are the composer's duck-typed
+  surfaces. The new `--agent-dir` flag is applied by `main()` before any
+  extension loads, so ceulen's agent-dir reads are unaffected.

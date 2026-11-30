@@ -580,12 +580,6 @@ function piRowSpecs(m: SettingsManager, lookup?: PiMenuLookup): PiRowSpec[] {
       },
     },
     {
-      key: "pi.enableInstallTelemetry", tab: "Providers", section: "Privacy", label: "Install telemetry",
-      kind: "toggle", value: m.getEnableInstallTelemetry(), defaultValue: true,
-      description: "Send an anonymous version/update ping after changelog-detected updates.",
-      set: (v) => m.setEnableInstallTelemetry(Boolean(v)),
-    },
-    {
       key: "pi.enableAnalytics", tab: "Providers", section: "Privacy", label: "Analytics",
       kind: "toggle", value: m.getEnableAnalytics(), defaultValue: false,
       description: "Opt in to anonymous usage analytics (generates a tracking id on first enable).",

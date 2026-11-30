@@ -185,7 +185,7 @@ describe("pi settings contribution", () => {
     assert.equal(groupOf("pi.transport").tab, "Providers");
     assert.equal(groupOf("pi.transport").label, "Protocol");
     assert.equal(groupOf("pi.httpIdleTimeoutMs").label, "Timeouts");
-    assert.equal(groupOf("pi.enableInstallTelemetry").label, "Privacy");
+    assert.equal(groupOf("pi.enableAnalytics").label, "Privacy");
     assert.equal(groupOf("pi.enableSkillCommands").tab, "Tasks");
     assert.equal(groupOf("pi.enableSkillCommands").label, "Commands & Skills");
     assert.equal(groupOf("pi.paths.extensions").tab, "Tools");
