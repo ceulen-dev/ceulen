@@ -302,7 +302,38 @@ describe("CdpConnection over a fake websocket", () => {
     // Normal path intact: awaiting still throws (timeout still surfaces).
     assert.match(String(await rejectMsg(loaded)), /Navigation timed out after 0\.02s/);
   });
+});
 
+// ── runInteraction end-to-end against the fake CDP server ────────────────
+
+describe("runInteraction (fake CDP server)", () => {
+  let dir: string;
+  let originalChromePath: string | undefined;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "pi-web-cdp-run-"));
+    originalChromePath = process.env.CHROME_PATH;
+    // Stub Chrome: publish DevToolsActivePort into the profile dir, then hang.
+    const stub = path.join(dir, "stub-chrome.sh");
+    writeFileSync(
+      stub,
+      `#!/bin/sh\nfor a in "$@"; do case "$a" in --user-data-dir=*) prof="\${a#--user-data-dir=}" ;; esac; done\n` +
+        `mkdir -p "$prof"\nprintf '9222\\n/devtools/browser/fake' > "$prof/DevToolsActivePort"\nsleep 30\n`,
+    );
+    chmodSync(stub, 0o755);
+    process.env.CHROME_PATH = stub;
+  });
+
+  afterEach(() => {
+    if (originalChromePath === undefined) delete process.env.CHROME_PATH;
+    else process.env.CHROME_PATH = originalChromePath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // This test drives runInteraction, which SPAWNS a browser — it must live in
+  // this block, whose beforeEach points CHROME_PATH at the stub. It used to sit
+  // in the CdpConnection block above, so on CI it launched the runner's real
+  // Chrome and raced the 15s DevToolsActivePort deadline (flaky publish gate).
   it("F3: a SIBLING exceptionDetails reaches unwrapEvaluate — step outcome ok:false with the error", async () => {
     const ws = new FakeWs();
     ws.onSend = (frame) => {
@@ -330,52 +361,6 @@ describe("CdpConnection over a fake websocket", () => {
     const r = await runInteraction({ url: "http://localhost:3000/", steps: [{ evaluate: "1+1" }], wsFactory: () => ws });
     assert.equal(r.outcomes[0]!.ok, false);
     assert.match(String(r.outcomes[0]!.error), /boom/);
-  });
-
-  it("waitForLoad: orphaned timer rejection is pre-handled (pi-crash regression 2026-09-20)", async () => {
-    const ws = new FakeWs();
-    const conn = await CdpConnection.connect("ws://fake", () => ws);
-    const unhandled: unknown[] = [];
-    const onUnhandled = (e: unknown) => unhandled.push(e);
-    process.on("unhandledRejection", onUnhandled);
-    // Deliberately not awaited — simulates Page.navigate rejecting first so the
-    // caller skips `await loaded`; the 20ms timer then rejects with no consumer.
-    const loaded = waitForLoad(conn, "s1", 20);
-    try {
-      await new Promise((r) => setTimeout(r, 60));
-      assert.deepEqual(unhandled, []); // unpatched: contains the timeout Error
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
-    // Normal path intact: awaiting still throws (timeout still surfaces).
-    assert.match(String(await rejectMsg(loaded)), /Navigation timed out after 0\.02s/);
-  });
-});
-
-// ── runInteraction end-to-end against the fake CDP server ────────────────
-
-describe("runInteraction (fake CDP server)", () => {
-  let dir: string;
-  let originalChromePath: string | undefined;
-
-  beforeEach(() => {
-    dir = mkdtempSync(path.join(tmpdir(), "pi-web-cdp-run-"));
-    originalChromePath = process.env.CHROME_PATH;
-    // Stub Chrome: publish DevToolsActivePort into the profile dir, then hang.
-    const stub = path.join(dir, "stub-chrome.sh");
-    writeFileSync(
-      stub,
-      `#!/bin/sh\nfor a in "$@"; do case "$a" in --user-data-dir=*) prof="\${a#--user-data-dir=}" ;; esac; done\n` +
-        `mkdir -p "$prof"\nprintf '9222\\n/devtools/browser/fake' > "$prof/DevToolsActivePort"\nsleep 30\n`,
-    );
-    chmodSync(stub, 0o755);
-    process.env.CHROME_PATH = stub;
-  });
-
-  afterEach(() => {
-    if (originalChromePath === undefined) delete process.env.CHROME_PATH;
-    else process.env.CHROME_PATH = originalChromePath;
-    rmSync(dir, { recursive: true, force: true });
   });
 
   it("runs the full lifecycle: launch, emulate, navigate, click, evaluate, probe, screenshot", async () => {
