@@ -1,3 +1,32 @@
+## 0.34.1 — 2026-12-01
+
+**Test-placement fix; the 0.34.0 tarball was built from the pre-fix tag.**
+
+The v0.34.0 release published successfully, but the F3 CDP test drove
+`runInteraction` — which SPAWNS a browser — from the `CdpConnection` describe
+block, whose `beforeEach` does not point `CHROME_PATH` at the stub. On CI it
+launched the runner's real Chrome and raced the 15 s `DevToolsActivePort`
+deadline (`Error: Chrome did not expose a DevTools websocket within 15s`),
+failing the first publish attempt. The fix moved the test into the block that
+stubs `CHROME_PATH` and deleted a verbatim duplicate of the `waitForLoad` test
+that had been left in both blocks (33 tests → 32).
+
+That fix landed on `main` AFTER the tag was cut, so **`ceulen@0.34.0` on npm
+contains the pre-fix test file** (runtime code is byte-identical — the diff is
+`extensions/modules/web/test/cdp.test.ts` and nothing else). The tag is not
+retagged, because a moved tag is a different object than the one anyone may
+already have fetched; 0.34.1 carries the same runtime with the correct test.
+
+Verified by extracting the published tarball and diffing it against the
+checkout — `smoke-install.sh --require/--forbid` proves path presence, never
+content, which is why the stale file slipped past the first release check.
+Against a hostile stub (a `CHROME_PATH` script that logs and sleeps without
+writing `DevToolsActivePort`), the old placement spawns 1 browser and fails,
+the new one spawns 0 and passes.
+
+No production code changed. `lib/cdp.ts` is untouched and its 15 s deadline is
+correct for a real launch.
+
 ## 0.34.0 — 2026-12-01
 
 **Four daily-coding workflows.** `/diff` + `/review` on one shared Git scope,
