@@ -304,6 +304,60 @@ render — only `herdr:`-prefixed lifecycle labels do.
   `operation:"wait"` blocks
   up to 600s on a background task and reports liveness age (STALLED flag)
   from the thread store.
+- **`/diff` + `/review`** (2026-12) — ONE shared Git scope, two consumers, in
+  `lib/review-scope.ts` (`parseReviewScope` / `collectReviewScope`) and
+  `lib/review-commands.ts` (payload, report validation, views). `lib/diff-view.ts`
+  holds the pure TUI frame/key renderers. Both register in THIS module because
+  the reviewer contract, model pool and fallback chain are its — and the kill
+  switch must gate both halves. Scope = `HEAD → index` + `index → working tree`
+  + non-ignored untracked; `--base <ref>` swaps the first comparison to that
+  ref's merge base. `-- <path>` takes ONE literal path (spaced paths survive;
+  the marker is located as a standalone `--` TOKEN, never `indexOf("--")`,
+  which matches inside `--base`). Invariants: argv-only git with
+  `--literal-pathspecs`, `--no-ext-diff`, `--no-textconv`, `GIT_OPTIONAL_LOCKS=0`,
+  and NO `--binary` (it makes git emit a full base85 copy of both sides of every
+  changed binary into memory before any cap applies; without it a binary change
+  is one `Binary files … differ` marker line, which is what the omission ledger
+  needs); no index/ref/worktree mutation; symlinks never followed; binaries/symlinks/
+  oversized/credential-like paths named with a reason; 64 KiB per file, 256 KiB
+  total, `partial` flagged; staleness fingerprint is `rev-parse HEAD` +
+  `sha1(git status --porcelain -z)` (NOT `write-tree` — that writes tree objects
+  into the ODB, which a read command must never do). `/diff` = scrollable overlay
+  (esc/q close, ↑↓/PgUp/PgDn/g/G) or host-visible text off TUI; `/review` = the
+  bundled `reviewer` as a LEAN SDK child with a HARDCODED `read,grep,find,ls`
+  tool list (a local reviewer override cannot smuggle bash in),
+  `loadExtensions:false`, `runWithModelFallback` over the reviewer's role chain,
+  `reviewer.md` frontmatter timeout + `REVIEW_WALL_MS` (10 min) as the hard cap.
+  Failure is always worded "Review failed" — never "No findings"; a fingerprint
+  that changed during the run labels the report stale. `/diff` needs no entry;
+  `/review` persists a `ceulen-review` custom ENTRY (registerEntryRenderer —
+  plural `registerEntryRenderer`, so it takes ONE customType per call), not a
+  message, so the verdict never enters model context. In the TUI that entry is
+  the ONLY rendering: the text channel is gated on `needsTextOutput(ctx)` or
+  the whole report renders twice (once as the entry, once as a notify).
+- **Non-TUI output must not use `process.stdout.write`** (`extensions/lib/host-output.ts`):
+  pi calls `takeOverStdout()` for EVERY non-interactive mode and the takeover
+  REPLACES `process.stdout.write` with a stderr forwarder — so `pi -p '/diff' >
+  out.txt` produced an EMPTY file. `emitToHost` therefore writes fd 1 directly
+  in print mode (an injectable `writeFd` seam; `fs.writeSync` cannot be faked
+  in-process), goes through `ctx.ui.notify` for RPC, and emits nothing in json
+  mode. Used by `/diff`, `/review` and `/btw` — and it REFUSES child sessions
+  outright (`isChildSession`): an a2a inbound dispatch / subagent SDK child
+  shares this process at mode `"print"`, and pi's `prompt()` expands extension
+  commands from task text by default, so a peer message of `/diff` would
+  otherwise dump the HOST repository's diff into the host's stdout (corrupting
+  an RPC/json stream, or painting the TUI). The handlers ALSO gate on
+  `isChildSession` — the emit guard protects the fd, the handler guard stops a
+  child from spending the host's reviewer/answer model at all. Because `/diff`
+  persists no entry, json mode would have been silent for it; that branch now
+  appends a `ceulen-diff` entry (an `entry_appended` event) instead.
+- **Path containment must canonicalize BOTH sides** (`extensions/lib/real-path.ts`):
+  `git rev-parse --show-toplevel` prints the RESOLVED root while `ctx.cwd` can
+  sit behind a symlinked ancestor (macOS `/var` → `/private/var`), which made
+  every path look "outside the worktree" and silently disabled the feature.
+  `canonicalPathLoose` resolves the deepest existing ancestor (a create has no
+  leaf yet); `canonicalPathKeepLeaf` resolves the DIRECTORY only so a symlinked
+  LEAF stays visible to the refusal check instead of being followed.
 - herdr delegation (visible panes when pi runs inside herdr; `runner:"sdk"`
   forces in-process) and the git-worktree sandbox + `merge:"3way"` are
   vendored unchanged. Auto-review is NOT ported (advisor covers turn-end
@@ -509,6 +563,53 @@ shell keeps its pre-plan state and resumes on exit, plan-mode mutations are
 discarded. While on, `autoBg` is SUSPENDED (a backgrounded queued exec would
 park later foreground calls behind the job — the shell's own `&` backgrounding
 is the taught model); `/repair` discloses both.
+
+**`/rewind`** (2026-12, opt-in via `repair.rewind`, default false, NO capture
+while off — `lib/rewind.ts` `RewindJournal` + `lib/rewind-view.ts` pure
+renderers). File-only undo for THIS session's wrapped `write` / `edit`
+(including the trim-retry path) / single-file non-rename `apply_patch` — NOT a
+port of the Git-wide rewind the plan module deliberately dropped, and not a
+replacement for `/tree` (conversations) or `git diff`/`git checkout` (everything
+else). Contract, each item load-bearing:
+
+- **In memory only**, newest `MAX_RECORDS` (20) records, `MAX_IMAGE_BYTES`
+  (256 KiB) per before/after image. Cleared on session_start, session_shutdown,
+  and any bound-key change; a RESUMED session has no restore history (said out
+  loud in the empty state). Never persisted — a user's file bytes are not
+  written anywhere behind their back.
+- **Bound key = `<sessionId>|<repoRoot>`** (both canonical). A record from
+  another session/worktree is refused, never restored cross-session.
+- **Capture at the mutation boundary** via one seam
+  `rewind?: (ctx, toolPath, tool) => ((execute) => Promise) | undefined` added
+  to `wrapToolDefinition` (optional → every existing caller keeps working) and
+  used directly by `apply_patch`. `RewindJournal.capture` wraps the FINAL
+  operation (a failed first edit attempt wrote nothing, so the retry is the
+  mutation that lands — `test/wrapper.test.ts` pins exactly one record).
+  Capture is an OBSERVER: any capture-side failure re-runs/returns the plain
+  result, so ordinary edits never suffer.
+- **Refusals are silent skips**: non-worktree, outside the worktree, `.git`
+  metadata, credential-like, gitignored, symlinked component or leaf,
+  hard-linked, binary (NUL in the first 8 KiB), over the image cap,
+  non-regular, missing parent directory, unresolved merge conflict (a path
+  with >1 index stage), or unchanged bytes.
+- **Restore re-validates from scratch** (same session+worktree, unchanged
+  `HEAD`, unchanged index entry, contained, regular file, unchanged MODE and
+  current bytes still equal the recorded post-edit image) and refuses with
+  ZERO changes on any drift, pointing at `/diff`. The check runs twice (once
+  before the mutation, once immediately before the write/unlink) — documented
+  ceiling: this is not an OS compare-and-swap, so a process racing the final
+  rename itself is undetectable.
+- **Writes**: same-directory temp (`O_EXCL`, same mode) + `rename`, mode
+  preserved; a created file is unlinked only after every check passes. Never
+  stages, resets, deletes a parent directory, or recreates a directory tree.
+  The record is consumed ONLY after a successful restore, and
+  `refreshMtime` updates repair's freshness baseline so the next write compares
+  against the restored bytes.
+- `/rewind` refuses while plan mode is active, while the session is not idle,
+  or with `repair.rewind` off; child sessions are excluded (they share this
+  module scope). Lists the newest eligible record PER PATH (re-mutating one
+  file five times shows five FILES, not five rows of one), then a bounded
+  before/after preview and an explicit confirm.
 
 **Three DeepSeek Harness enrichments (2026-11, all-model, all opt-in except
 repeat-reminder)** — each a DIRECT port of a DSH package, each a `tool_result`
@@ -1138,7 +1239,65 @@ via the bundle entry's registry `deferredTools` tier:
   (pi-natives), internal-URL filesystem, judgment caching.
 - **notify** (`extensions/modules/notify/`) — ONE `notify` tool:
   darwin osascript / linux notify-send / terminal-bell fallback, always
-  resolves, injectable spawn/probe/platform fakes for tests.
+  resolves, injectable spawn/probe/platform fakes for tests. Plus the 2026-12
+  automatic half (`lib/auto.ts`, `AutoNotifier` — a PURE state machine fed by
+  `agent_start` / `agent_settled` / `ui_prompt_start` / `ui_prompt_end`, with
+  injected clock+timers so tests drive fake time): two GLOBAL-only opt-in
+  toggles, `notify.onQuestion` (2 s delay while the agent is BLOCKED on a
+  prompt) and `notify.onComplete` (runs ≥15 s, 1 s grace cancelled by a new
+  `agent_start` so retries/queued follow-ups/goal continuations are one piece
+  of work, never aborted/failed). Messages are STATIC (`Pi needs input`,
+  `Pi finished`) — prompt titles, tool text and paths never leave the process.
+  Delivery is fire-and-forget off the lifecycle barrier, one ping per kind per
+  10 s, and the whole notifier is gated on an interactive host TUI
+  (`ctx.mode === "tui" && ctx.hasUI`) plus `isChildSession` (a subagent/a2a
+  child shares this module scope and must not ring the HOST's desktop).
+  Idle command dialogs (the `/config` panel, the `/diff` and `/rewind` viewers,
+  the `/agent` picker) are `kind: "custom"` and the state machine ignores that
+  kind outright — no title list is kept, because a prompt TITLE is caller text
+  (plan mode's `ask_user_question` passes the raw question): a substring match
+  on "diff" would silently suppress the ping for "Should I commit the diff?".
+  `PI_NOTIFY_IDLE_DIALOGS` (comma-separated substrings) stays as the escape
+  hatch for a host that surfaces its own dialogs as select/confirm/input.
+  `failed` is NOT on pi's `AgentSettledEvent` (it carries only `aborted`), so
+  the module tracks the last assistant `stopReason` on `message_end` and passes
+  `failed: lastStopReason === "error"` — without it a provider failure would
+  ping "Pi finished". `/config` → Interaction → Notifications 🔔
+  (`configPanel.ts`, a working-copy save — re-reading at save time would
+  discard the panel's edits).
+
+### btw module (btw)
+
+Side questions that never touch the conversation (2026-12; `extensions/modules/btw/`).
+`/btw <question>` = ONE tool-free `runIsolated(ctx, undefined, …)` call on the
+CURRENT model (no fallback chain, no model knob); `/btw` bare = recall the
+latest answer on the current branch with NO model call; `/btw cancel` = abort.
+`buildBtwContext` projects the branch through `buildSessionContext` at the
+captured leaf and keeps ONLY visible user/assistant text PLUS the compaction /
+branch summary (tool calls/results, images, thinking/signatures, hidden custom
+messages and earlier btw entries are excluded by block role). The summaries are
+load-bearing: pi's projection emits them as their OWN roles
+(`compactionSummary` / `branchSummary`, carrying `message.summary`) and only
+`convertToLlm` turns them into user text — the projection never runs it, so a
+`role === "user" | "assistant"` filter would drop the whole compacted history
+after a compaction. Clipping is ONE pass on the FINAL payload (`MAX_PAYLOAD_BYTES` =
+16 KiB, `clipTail` walks by CODE POINT so a multibyte character or surrogate
+pair is never split) — never per-turn, so the framing, the omission marker and
+the question are all inside the budget and the newest turn survives. The
+excerpt is treated as DATA (the system prompt says so explicitly). Persistence
+is `pi.appendEntry("ceulen-btw", {question, answer, model, createdAt})` +
+`registerEntryRenderer` (plural — `registerEntryRenderer` takes ONE customType)
+and NEVER `sendMessage`/`sendUserMessage`: the answer must not enter the main
+model's context. That is the difference from `/advisor`, which exists to steer
+the main session. At most one call in flight (a second ask is refused);
+completion is gated on a GENERATION counter bumped by session_start /
+session_shutdown / `session_tree`, so a stale answer is discarded even though
+the main turn legitimately advances the leaf id. Non-TUI hosts await a bounded
+call and emit through stdout (no status widget); TUI shows `ceulen-btw` in the
+status line with the cancel hint. Independently disableable, category
+Interaction, command-only (no tool, no prompt rewrite — no steering-order
+constraint). A standalone `pi-plan` ships its own `/btw`: remove it, the
+conflict guard refuses the duplicate.
 
 ### RTK module (rtk)
 

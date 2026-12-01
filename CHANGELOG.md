@@ -1,3 +1,173 @@
+## 0.34.0 — 2026-12-01
+
+**Four daily-coding workflows.** `/diff` + `/review` on one shared Git scope,
+opt-in desktop notifications, guarded file `/rewind`, and isolated `/btw` side
+questions. No new dependencies, no new model-facing tools (the `notify` tool
+stays as it was), no Pi core changes. Notifications and rewind capture are off
+by default.
+
+- **`/diff` and `/review` share ONE Git scope** (`subagent` module,
+  `lib/review-scope.ts` + `lib/review-commands.ts` + `lib/diff-view.ts`).
+  Scope = `HEAD → index` + `index → working tree` + non-ignored untracked;
+  `--base <ref>` swaps the first comparison to that ref's merge base;
+  `-- <path>` takes ONE literal path (spaced paths survive — the marker is
+  located as a standalone `--` TOKEN, never `indexOf("--")`, which matches
+  inside `--base`). Read-only by construction: argv-only git with
+  `--literal-pathspecs`, `--no-ext-diff`, `--no-textconv`,
+  `GIT_OPTIONAL_LOCKS=0`; no index/ref/worktree mutation; symlinks never
+  followed; binaries, symlinks, oversized and credential-like paths named with
+  a reason; 64 KiB per file / 256 KiB total with `partial` flagged.
+  `--binary` is deliberately NOT passed — it makes git emit a full base85 copy
+  of both sides of every changed binary into memory before any cap applies,
+  while without it a binary change is one `Binary files … differ` marker line.
+  The staleness fingerprint is `rev-parse HEAD` + `sha1(git status --porcelain
+  -z)`, never `write-tree` (which writes tree objects into the ODB).
+  `/diff` renders a scrollable overlay (esc/q, ↑↓/PgUp/PgDn/g/G) or
+  host-visible text off TUI, and needs no model. `/review` runs the bundled
+  `reviewer` as a LEAN SDK child with a HARDCODED `read,grep,find,ls` tool
+  list (`loadExtensions:false`, no worktree merge — a local reviewer override
+  cannot smuggle bash in), `runWithModelFallback` over the reviewer's role
+  chain, `reviewer.md`'s timeout plus a 10-minute wall cap, cancellable. A
+  malformed response or a failed child says **Review failed**, never "no
+  findings"; a fingerprint that changed mid-run labels the report stale. It
+  persists a `ceulen-review` custom ENTRY (not a message), so the verdict never
+  enters model context. **`/review` sends the selected code to your reviewer
+  model provider** — hygiene, not a data-loss-prevention boundary.
+- **`extensions/lib/host-output.ts` — non-TUI output cannot use
+  `process.stdout.write`.** pi calls `takeOverStdout()` for EVERY
+  non-interactive mode and the takeover REPLACES `process.stdout.write` with a
+  stderr forwarder, so `pi -p '/diff' > out.txt` produced an EMPTY file.
+  `emitToHost` writes fd 1 directly in print mode (injectable `writeFd` seam),
+  goes through `ctx.ui.notify` for RPC, and emits nothing in json mode;
+  `reportToHost` is the status/error path (`ctx.ui.notify` is a no-op in print
+  mode, so `pi -p '/diff --bogus'` used to exit 0 with empty output). Both
+  REFUSE child sessions, and the handlers gate on `isChildSession` too: a
+  subagent/a2a child shares this process at mode `"print"`, and pi's `prompt()`
+  expands extension commands from task text by default, so a peer message of
+  `/diff` would otherwise dump the HOST repository's diff into the host's
+  stdout (or spend the host's reviewer model). Because `/diff` persists no
+  entry, json mode appends a `ceulen-diff` entry instead.
+- **`extensions/lib/real-path.ts` — path containment canonicalizes BOTH sides.**
+  `git rev-parse --show-toplevel` prints the RESOLVED root while `ctx.cwd` can
+  sit behind a symlinked ancestor (macOS `/var` → `/private/var`), which made
+  every path look "outside the worktree" and silently disabled the feature.
+  `canonicalPathLoose` resolves the deepest existing ancestor (a create has no
+  leaf yet); `canonicalPathKeepLeaf` resolves the DIRECTORY only so a symlinked
+  LEAF stays visible to the refusal check instead of being followed.
+- **notify grew an automatic half** (`notify/lib/auto.ts`, a PURE state machine
+  fed by `agent_start` / `agent_settled` / `ui_prompt_start` /
+  `ui_prompt_end`, injected clock+timers so tests drive fake time). Two
+  GLOBAL-only opt-in toggles in `/config` → Interaction → Notifications:
+  `notify.onQuestion` (2 s while the agent is BLOCKED on a prompt) and
+  `notify.onComplete` (runs ≥15 s, 1 s grace cancelled by a new `agent_start`
+  so retries, queued follow-ups and goal continuations are one piece of work).
+  Messages are STATIC — `Pi needs input` / `Pi finished`; prompt titles, tool
+  text and paths never leave the process. Aborted and failed runs never ping
+  (`failed` is not on pi's `AgentSettledEvent`, so the module tracks the last
+  assistant `stopReason` on `message_end`). Delivery is fire-and-forget off the
+  lifecycle barrier, one ping per kind per 10 s, gated on an interactive host
+  TUI plus `isChildSession` (a child must not ring the HOST's desktop). Idle
+  command dialogs are ignored by `kind === "custom"`, NOT by title — a prompt
+  title is caller text (plan mode's `ask_user_question` passes the raw
+  question), so a substring match on "diff" would silently suppress the ping
+  for "Should I commit the diff?"; `PI_NOTIFY_IDLE_DIALOGS` remains the escape
+  hatch.
+- **`/rewind`** (opt-in `repair.rewind`, default false, NO capture while off) —
+  file-only undo for THIS session's wrapped `write` / `edit` (including the
+  trim-retry path) / single-file non-rename `apply_patch`. In memory only
+  (newest 20 records, 256 KiB per before/after image), bound to
+  `<sessionId>|<repoRoot>`, cleared on session_start/shutdown — a resumed
+  session has no restore history, and a user's file bytes are never written
+  anywhere. Capture is an injected optional seam on `wrapToolDefinition` (so
+  every existing caller keeps working) and wraps only the FINAL operation (a
+  failed first edit attempt wrote nothing). Refusals are silent skips:
+  non-worktree, outside the worktree, `.git`, credential-like, gitignored,
+  symlinked component or leaf, hard-linked, binary, over the image cap,
+  non-regular, missing parent, unresolved conflict, unchanged bytes. A restore
+  re-validates from scratch (same session+worktree, unchanged `HEAD`, unchanged
+  index entry, contained, regular, unchanged mode, current bytes still equal
+  the recorded post-edit image) and refuses with **zero changes** on any drift,
+  pointing at `/diff`; the check runs twice, the second immediately before the
+  write/unlink. Writes are same-directory temp (`O_EXCL`, same mode) + rename;
+  the record is consumed only after success and repair's mtime baseline is
+  refreshed. Refuses while plan mode is active, while the session is not idle,
+  or for child sessions. Conversations are `/tree`; this is file-only.
+- **`btw` module** — `/btw <question>` is ONE tool-free isolated call on the
+  CURRENT model (no fallback chain, no model knob); bare `/btw` recalls the
+  latest answer on the branch with NO model call; `/btw cancel` aborts. The
+  excerpt is the branch projected through `buildSessionContext` at the captured
+  leaf, keeping ONLY visible user/assistant text PLUS the compaction/branch
+  summary — pi emits those as their OWN roles and only `convertToLlm` turns
+  them into user text, so a `user|assistant` filter would drop the whole
+  compacted history after a compaction. Clipping is ONE pass on the FINAL
+  payload (16 KiB, `clipTail` walks by CODE POINT so a multibyte character is
+  never split), so the framing, the omission marker and the question are all
+  inside the budget and the newest turn survives. The excerpt is treated as
+  DATA. Answers persist as a `ceulen-btw` custom ENTRY — never
+  `sendMessage`/`sendUserMessage`, so they cannot enter the main model's
+  context. At most one call in flight; completion is gated on a GENERATION
+  counter (session_start/shutdown/`session_tree`), so a stale answer is
+  discarded even though the main turn legitimately advances the leaf id.
+  Non-TUI hosts await a bounded call and emit through `emitToHost`. A
+  standalone `pi-plan` ships its own `/btw` — remove it, the conflict guard
+  refuses the duplicate.
+- **Print-mode epilogue, documented not "fixed".** `pi -p '/btw …'` prints the
+  answer and then reprints the PREVIOUS turn's assistant message
+  (`dist/modes/print-mode.js` reprints the last assistant message in session
+  state after every prompt, even one that produced none). Proven by
+  `/btw cancel` — no model call, same trailing line — and by `/repair`
+  (pre-existing, untouched). `--mode json` is unaffected; `host-output.test.ts`
+  pins "one chunk per call, no fallback emit" so a REAL duplicate cannot hide
+  behind that epilogue.
+- **Docs**: README sections for `/diff`+`/review`, notify, `/rewind`, `btw`;
+  AGENTS.md carries the load-bearing invariants (read-only git flags, the
+  standalone-`--` parser, `kind === "custom"` idle-dialog rule, the rewind
+  refusal list, the btw summary-role trap).
+
+Verified: `tsc --noEmit` clean, `npm test` **3259 tests / 3256 pass / 0 fail**
+(baseline before the work: 3149), `npm pack --dry-run` ships 618 files. Live
+against a real installation: `/diff` (three change classes matching `git
+status`, `.env` excluded, spaced path, `--base`, unknown ref, outside-repo, json
+`ceulen-diff` entry), `/review` (real model, evidence finding with file:line,
+`git status` + `HEAD` identical afterwards), `/rewind` (dirty pre-state
+restored, created-file removal leaving the neighbour intact, four refusals with
+zero changes), `/btw` (real context recall, `type:"custom"` in the session
+file), notify (real `osascript`, 2 s threshold, failed run silent, continuation
+cancels the pending completion), `/diff` TUI (exact height, zero overflow at
+20–120 columns, `G` reaching the last line of a 404-line diff).
+
+Declared ceilings: `/rewind`'s pre-write recheck is not an OS compare-and-swap
+(a process racing the final `rename`/`unlink` itself is undetectable); live
+interactive TUI sessions were not exercised in this environment — renderers and
+key handlers are unit-tested and the handlers are driven through a fake host.
+
+## 0.33.0 — 2026-11-30
+
+**Pi 1.7.0 compatibility.** Audited surface by surface by diffing the two
+installed trees (1.6.1 against the managed 1.7.0 release).
+
+- **Peer range** `>=0.99.1 <1.7.0` → `>=0.99.1 <1.8.0` for
+  `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui`; the lockfile
+  now resolves both to 1.7.0.
+- **One dead pi-settings row removed.** pi 1.7.0 deleted install telemetry
+  entirely — the `/api/report-install` endpoint, the `enableInstallTelemetry`
+  setting, and `getEnableInstallTelemetry()`/`setEnableInstallTelemetry()`.
+  `/config` carried a `pi.enableInstallTelemetry` row whose getter ran at
+  group-build time, so on 1.7.0 the whole pi-settings section threw and fell
+  into the **Failed sections** tab. The row is gone; stock `/settings` dropped
+  its own `install-telemetry` row in the same release, so this restores parity
+  rather than losing a control. A stale `enableInstallTelemetry` key in a
+  user's settings.json is ignored by pi.
+- **Everything else verified unchanged.** `dist/core/extensions/` (types,
+  runner, loader) is byte-identical, as are resource-loader, package-manager,
+  theme-schema, trust-manager, agent-session, model-runtime, model-registry and
+  RPC mode. Root exports have zero diff; all 44 `SettingsManager` getters and
+  49 setters `/config` uses still exist (only the telemetry pair is gone).
+  pi-tui 1.7.0 adds program-resume (OSC 7577) reporting — additive; every
+  symbol ceulen imports is present, and so are the composer's duck-typed
+  surfaces. The new `--agent-dir` flag is applied by `main()` before any
+  extension loads, so ceulen's agent-dir reads are unaffected.
+
 ## 0.32.0 — 2026-11-26
 
 **Pi 1.6.1 compatibility + the Munin server write gate.** Everything here was
@@ -1712,29 +1882,3 @@ Wave 1: first two production modules merged into the bundle.
 ## 0.1.0 — 2026-09-21
 
 Name reservation + bundle scaffold.
-## 0.33.0 — 2026-11-30
-
-**Pi 1.7.0 compatibility.** Audited surface by surface by diffing the two
-installed trees (1.6.1 against the managed 1.7.0 release).
-
-- **Peer range** `>=0.99.1 <1.7.0` → `>=0.99.1 <1.8.0` for
-  `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui`; the lockfile
-  now resolves both to 1.7.0.
-- **One dead pi-settings row removed.** pi 1.7.0 deleted install telemetry
-  entirely — the `/api/report-install` endpoint, the `enableInstallTelemetry`
-  setting, and `getEnableInstallTelemetry()`/`setEnableInstallTelemetry()`.
-  `/config` carried a `pi.enableInstallTelemetry` row whose getter ran at
-  group-build time, so on 1.7.0 the whole pi-settings section threw and fell
-  into the **Failed sections** tab. The row is gone; stock `/settings` dropped
-  its own `install-telemetry` row in the same release, so this restores parity
-  rather than losing a control. A stale `enableInstallTelemetry` key in a
-  user's settings.json is ignored by pi.
-- **Everything else verified unchanged.** `dist/core/extensions/` (types,
-  runner, loader) is byte-identical, as are resource-loader, package-manager,
-  theme-schema, trust-manager, agent-session, model-runtime, model-registry and
-  RPC mode. Root exports have zero diff; all 44 `SettingsManager` getters and
-  49 setters `/config` uses still exist (only the telemetry pair is gone).
-  pi-tui 1.7.0 adds program-resume (OSC 7577) reporting — additive; every
-  symbol ceulen imports is present, and so are the composer's duck-typed
-  surfaces. The new `--agent-dir` flag is applied by `main()` before any
-  extension loads, so ceulen's agent-dir reads are unaffected.

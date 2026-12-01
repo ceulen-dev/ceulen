@@ -79,6 +79,13 @@ Pick the input editor's look from `/config` → Appearance → Composer Shape: S
 
 One `subagent` tool fans work out to specialized agents — `scout` (recon), `tester`, `worker`, `planner`, `reviewer` — in three modes: single, parallel (up to 8 tasks), or chained pipelines. Background tasks report liveness (`operation:"status"/"wait"/"cancel"`); when Pi runs inside herdr, tasks can delegate to visible interactive panes instead. Model tier and thinking effort are routed per task by the classifier module; `/subagent` manages roles, `/agent` inspects threads.
 
+Two commands share ONE Git scope (`/diff [--base <ref>] [-- <path>]`):
+
+- `/diff` — a scrollable view of the working tree (staged / unstaged / untracked), no model involved. Binary, symlinked, oversized and credential-like entries are named with the reason instead of inlined; `--base <ref>` compares against the ref's merge base instead of HEAD.
+- `/review` — the same scope handed to the bundled `reviewer` agent as a lean read-only SDK child (`read`/`grep`/`find`/`ls` only, no inherited extensions, no worktree merge, no bash even if a local reviewer override asks). Findings come back severity-sorted (critical → high → medium → low) with file:line evidence. A malformed response or a failed child says **Review failed**, never "no findings"; a scope that changed mid-review is labelled stale. 10-minute wall deadline, cancellable, honoured at the existing inactivity settings. **`/review` sends the selected code to your reviewer model provider** — it is not a data-loss-prevention boundary (credential-like paths are withheld, everything else is sent).
+
+Both are read-only: they never touch the index, refs, or working tree. Not a replacement for the standalone `pi-review` extension — remove that one when this module is enabled (the conflict guard refuses duplicate commands).
+
 Multi-session repo safety (isolated children never clobber you or each other):
 
 - **Worktree sandbox** — `sandbox:"worktree"` runs the child in a copy-on-write clone of your working tree (macOS `clonefile` — near-zero time and disk; carries your uncommitted changes, `node_modules`, and `.env` for free), falling back to a detached git worktree elsewhere. The child's changes come back as a patch; `merge:"3way"` applies it to your checkout with conflicts **reported, never silently resolved**.
@@ -93,6 +100,8 @@ Config: `/config` → Tasks → Subagents (model pools, routing, timeouts).
 ### repair — tool-call hardening
 
 Wraps the built-in read/write/edit/grep/find/ls/bash once each: schema argument repair, edit-mismatch trim-tolerant retry with `apply_patch` escalation, destructive-bash + guessed-path guards, and read path suffixes — `file.ts:50`, `:50-200`, `:50+150`, `:-60` (tail), comma-joined ranges, `:raw`, and `:conflicts` (list merge-conflict blocks). Registers `apply_patch` (Codex-style V4D diffs) and `str_replace_editor` as standalone tools. Config: `/config` → Tools → Repair.
+
+`/rewind` (opt-in: **Rewind journal**, off by default) restores ONE file from this session's `write` / `edit` / single-file `apply_patch` history. It journals the newest 20 eligible mutations **in memory only** — a resumed session has no restore history. Every restore re-validates from scratch (same session + worktree, unchanged `HEAD` and index entry, still a regular non-symlinked file whose bytes still match what the edit left behind) and refuses with **zero changes** on any drift, pointing you at `/diff`. It never stages, resets, or creates directories; it never journals `.git`, gitignored, credential-like, symlinked, hard-linked, binary or oversized paths. Bash, Serena, `str_replace_editor`, multi-file patches, deletes and renames stay Git's job. Conversations are `/tree`; this is file-only.
 
 ### steering — model-family guidance
 
@@ -150,6 +159,14 @@ Opt-in `permission` settings section: allow/ask/deny rules per tool with wildcar
 - **serena** — semantic code tools (find symbol, references, rename, diagnostics) via a persistent language-server worker
 - **fff** — fast fuzzy file/content search (`ffgrep`, `fffind`) feeding the built-in grep/find experience and `@`-mention completions
 - **rtk** — rewrites shell commands through RTK only where RTK supports them (git, ls, rg, test runners); chains, redirects, and inline scripts pass through byte-identical (`/rtk status`, `/config` → Shell → RTK, `RTK_DISABLED=1` to bypass)
+
+### notify — desktop pings
+
+The `notify` tool (manual ping, osascript / notify-send / terminal bell) plus two opt-in automatic signals in `/config` → Interaction → Notifications: **Notify when input is needed** (the agent has been blocked on a prompt for more than 2 s) and **Notify when work finishes** (a run of 15 s or more ends and nothing is queued behind it). Both are off by default, read per event (no `/reload`), and carry **static text only** — never prompt titles, tool text, or paths. Aborted and failed runs never ping, and command dialogs you opened yourself (`/config`, `/diff`, `/rewind`) are ignored.
+
+### btw — side questions that don't touch the conversation
+
+`/btw <question>` asks the current model one tool-free question about the conversation so far; the answer prints as a `ceulen-btw` entry and **never enters the main model's context**. (In `pi -p` text mode pi also reprints the previous turn's answer after every command — that trailing line is pi's own print-mode epilogue, not a second `/btw` answer; `--mode json` is the clean channel.) Bare `/btw` recalls the last answer on the branch (no model call), `/btw cancel` aborts the in-flight one. The transcript excerpt keeps only visible user/assistant text (no tool calls/results, images, thinking, or earlier btw answers) and is clipped to 16 KiB from the end. The excerpt goes to your current model provider — not private from it or from a session export. Unlike `/advisor` (which exists to steer the main session), `/btw` is direct Q&A for you. Remove a standalone `pi-plan` (it ships its own `/btw`) when this module is enabled.
 
 ### config — the settings panel
 

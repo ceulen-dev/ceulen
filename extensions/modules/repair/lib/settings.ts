@@ -42,6 +42,9 @@ export interface RepairSettings {
   clock: boolean;
   /** Minimum milliseconds between clock injections in one session. */
   clockRefreshMs: number;
+  /** Journal this session's supported file edits so /rewind can restore them.
+   *  Off by default: no capture while off. */
+  rewind: boolean;
 }
 
 export const DEFAULT_REPAIR_SETTINGS: RepairSettings = {
@@ -57,6 +60,7 @@ export const DEFAULT_REPAIR_SETTINGS: RepairSettings = {
   repeatReminder: true,
   clock: false,
   clockRefreshMs: 600_000,
+  rewind: false,
 };
 
 function agentDir(): string {
@@ -80,7 +84,7 @@ function section(json: Record<string, unknown> | null, key: string): Record<stri
 /** Merge one settings layer's `repair` keys over out (field-wise override). */
 function mergeLayer(out: RepairSettings, json: Record<string, unknown> | null): void {
   const s = section(json, "repair");
-  for (const key of ["arguments", "editRetry", "guards", "autoGenGuard", "autoBg", "persistentBash", "repeatReminder", "clock"] as const) {
+  for (const key of ["arguments", "editRetry", "guards", "autoGenGuard", "autoBg", "persistentBash", "repeatReminder", "clock", "rewind"] as const) {
     if (typeof s[key] === "boolean") out[key] = s[key];
   }
   if (typeof s.autoBgSecs === "number" && Number.isFinite(s.autoBgSecs)) {

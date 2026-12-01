@@ -50,6 +50,13 @@ export function buildRepairGroups(cfg: RepairSettings): PanelGroup[] {
           defaultValue: DEFAULT_REPAIR_SETTINGS.guards,
           description: "Block destructive bash (rm -rf /, dd writes) and read-on-guessed-path.",
         }),
+        row("repair.rewind", "Rewind journal", "toggle", cfg.rewind, (v) => {
+          cfg.rewind = v === true;
+        }, {
+          defaultValue: DEFAULT_REPAIR_SETTINGS.rewind,
+          description: "Keep the last 20 supported write/edit/apply_patch states in memory so /rewind can restore one file. File-only, this session only, 256 KiB per state; bash, Serena and multi-file patches stay Git's job.",
+          warning: "In memory only — a resumed or restarted session has no restore history. Never journals .git, gitignored, credential, symlinked or binary paths.",
+        }),
         row("repair.autoGenGuard", "Auto-generated write guard", "toggle", cfg.autoGenGuard, (v) => {
           cfg.autoGenGuard = v === true;
         }, {
@@ -111,7 +118,7 @@ export function buildRepairGroups(cfg: RepairSettings): PanelGroup[] {
 }
 
 const OWNED_PREFIX = "repair.";
-const BOOL_KEYS = ["arguments", "editRetry", "guards", "autoGenGuard", "autoBg", "persistentBash", "repeatReminder", "clock"] as const;
+const BOOL_KEYS = ["arguments", "editRetry", "guards", "autoGenGuard", "autoBg", "persistentBash", "repeatReminder", "clock", "rewind"] as const;
 const NUMBER_KEYS = ["autoBgSecs", "spillMaxTokens", "clockRefreshMs"] as const;
 
 /** repair's ModuleConfig for the central /config panel. The factory receives

@@ -56,7 +56,9 @@ import permissionModule from "../modules/permission/index.ts";
 import shellsModule from "../modules/shells/index.ts";
 import sgModule from "../modules/sg/index.ts";
 import jfindModule from "../modules/jfind/index.ts";
+import btwModule from "../modules/btw/index.ts";
 import notifyModule from "../modules/notify/index.ts";
+import { notifyConfig } from "../modules/notify/configPanel.ts";
 import configModule from "../modules/config/index.ts";
 
 /** A module's contribution to the central `/config` panel. */
@@ -219,7 +221,15 @@ export const MODULES: ModuleEntry[] = [
   // sg after gh: the same external-binary fail-open shape, for ast-grep.
   { name: "sg", category: "Tools", describe: "Structural search & rewrite via the ast-grep CLI: ast_grep search, ast_edit dry-run-default rewrites. Registers nothing until ast-grep/sg is installed.", load: sgModule, deferredTools: ["ast_grep", "ast_edit"] },
   // notify: harmless desktop ping (bell fallback), herdr multi-pane ergonomics.
-  { name: "notify", category: "Tools", describe: "Desktop notification tool: ping the user when long work settles or input is needed (osascript / notify-send / bell).", load: notifyModule, deferredTools: ["notify"] },
+  // The automatic half (notify.onQuestion/onComplete) is opt-in per kind and
+  // lives in settings.json — read per event, so a /config save is live.
+  { name: "notify", category: "Interaction", describe: "Desktop notifications: the `notify` tool plus opt-in pings when input is needed or a long run finishes (osascript / notify-send / bell). Static text only.", load: notifyModule, config: notifyConfig, deferredTools: ["notify"] },
+  // btw: side questions that never touch the main conversation. Command-only
+  // (no tool, no prompt rewrite), so it has no load-order constraint. Independently
+  // disableable; it registers the combined /btw command, so a standalone
+  // pi-plan (which ships its own /btw) must be removed — the conflict guard
+  // refuses the duplicate.
+  { name: "btw", category: "Interaction", describe: "Ask a side question about the conversation without changing it: /btw <question>, bare /btw recalls the last answer, /btw cancel aborts. One tool-free call on the current model; the answer never enters the main context.", load: btwModule },
   // Steering sees the prompt and tool loadout after the other composers run
   // (including RTK), so it is the last system-prompt composer.
   { name: "rtk", category: "Shell", describe: "Route shell commands through RTK where RTK supports them; chains and unsupported commands pass through.", load: rtkModule, config: rtkConfig },

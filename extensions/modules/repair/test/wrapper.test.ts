@@ -207,4 +207,89 @@ describe("wrapToolDefinition × real edit tool (integration)", () => {
     assert.match(texts, /defaulted to 1/);
     assert.ok(!("__mtReadNote" in result), "note marker never leaks into the result");
   });
+
+  it("rewind seam captures the real edit and its trim-retry mutation", async () => {
+    const dir = await tempDir();
+    // A git worktree: the journal refuses to record outside one.
+    const { execFileSync } = await import("node:child_process");
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "T"], { cwd: dir });
+    await writeFile(join(dir, "e.ts"), "alpha\nbeta\n", "utf-8");
+    execFileSync("git", ["add", "e.ts"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: dir });
+
+    const { RewindJournal } = await import("../lib/rewind.js");
+    const journal = new RewindJournal();
+    const captured: string[] = [];
+    const seam = (_ctx: any, toolPath: string, tool: string) => async (execute: () => Promise<any>) => {
+      const { result, captured: outcome } = await journal.capture({
+        sessionKey: "wrapper-test", cwd: dir, toolPath, tool, execute,
+      });
+      if (outcome.recorded) captured.push(outcome.record.path);
+      return result;
+    };
+
+    const { createEditToolDefinition } = await import("@earendil-works/pi-coding-agent");
+    const wrapped = wrapToolDefinition(
+      createEditToolDefinition(process.cwd()),
+      createEditToolDefinition,
+      () => false,
+      () => {},
+      undefined,
+      () => ["apply_patch"],
+      () => true,
+      seam,
+    );
+    // Indentation mismatch → the wrapper's trim-tolerant retry does the write.
+    await wrapped.execute(
+      "t9",
+      { path: "e.ts", edits: [{ oldText: "            alpha\n            beta", newText: "alpha\nBETA" }] },
+      undefined, undefined, ctxFor(dir),
+    );
+    assert.deepEqual(captured, ["e.ts"], "the successful (retried) mutation is journaled exactly once");
+    assert.equal(journal.latestPerPath()[0]!.before, "alpha\nbeta\n");
+    assert.equal((await readFile(join(dir, "e.ts"), "utf-8")), "alpha\nBETA\n");
+  });
+
+  it("rewind capture never re-runs a mutation that already executed", async () => {
+    const dir = await tempDir();
+    const { execFileSync } = await import("node:child_process");
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "T"], { cwd: dir });
+    await writeFile(join(dir, "f.ts"), "one\n", "utf-8");
+    execFileSync("git", ["add", "f.ts"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: dir });
+
+    const { RewindJournal } = await import("../lib/rewind.js");
+    const journal = new RewindJournal();
+    let executions = 0;
+    // A seam that reproduces the real one: capture, never re-run.
+    const seam = (_ctx: any, toolPath: string, tool: string) => async (execute: () => Promise<any>) => {
+      executions++;
+      const { result } = await journal.capture({ sessionKey: "s", cwd: dir, toolPath, tool, execute });
+      return result;
+    };
+    const { createEditToolDefinition } = await import("@earendil-works/pi-coding-agent");
+    const wrapped = wrapToolDefinition(
+      createEditToolDefinition(process.cwd()),
+      createEditToolDefinition,
+      () => false,
+      () => {},
+      undefined,
+      () => ["apply_patch"],
+      () => true,
+      seam,
+    );
+    // A GUARANTEED mismatch: the wrapper's retry also fails.
+    await assert.rejects(() =>
+      wrapped.execute(
+        "t10",
+        { path: "f.ts", edits: [{ oldText: "totally absent text", newText: "x" }] },
+        undefined, undefined, ctxFor(dir),
+      ));
+    assert.equal(executions, 1, "exactly one seam invocation — no double execution");
+    assert.equal(await readFile(join(dir, "f.ts"), "utf-8"), "one\n", "the file is untouched");
+  });
 });

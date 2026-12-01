@@ -175,7 +175,7 @@ describe("tool_call honors the trusted-project layer (A5 e2e)", () => {
 });
 
 describe("buildRepairGroups (panel contract)", () => {
-  it("renders the eleven repair.* rows on the Tools tab with the documented defaults", () => {
+  it("renders the twelve repair.* rows on the Tools tab with the documented defaults", () => {
     const cfg: RepairSettings = { ...DEFAULT_REPAIR_SETTINGS };
     const groups = buildRepairGroups(cfg);
     assert.equal(groups.length, 1);
@@ -186,6 +186,7 @@ describe("buildRepairGroups (panel contract)", () => {
       "repair.arguments",
       "repair.editRetry",
       "repair.guards",
+      "repair.rewind",
       "repair.autoGenGuard",
       "repair.autoBg",
       "repair.autoBgSecs",
@@ -197,6 +198,9 @@ describe("buildRepairGroups (panel contract)", () => {
     ]);
     assert.ok(keys.every((k) => k.startsWith("repair.")), "row keys route back to this module");
     const byKey = new Map(groups[0].rows.map((r) => [r.key, r]));
+    assert.equal(byKey.get("repair.rewind")!.kind, "toggle");
+    assert.equal(byKey.get("repair.rewind")!.value, false, "rewind capture is off by default");
+    assert.match(String(byKey.get("repair.rewind")!.warning), /memory only/i);
     assert.equal(byKey.get("repair.autoBg")!.kind, "toggle");
     assert.equal(byKey.get("repair.autoBg")!.value, false);
     assert.match(String(byKey.get("repair.autoBg")!.warning), /next session/);

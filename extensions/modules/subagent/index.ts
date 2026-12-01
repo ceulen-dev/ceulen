@@ -89,6 +89,19 @@ import { startBackgroundTask,
 } from "./lib/background.ts";
 import { parseStructuredResult } from "./lib/result.ts";
 import { formatChainReport } from "./lib/render.ts";
+import { collectReviewScope, parseReviewScope, renderScope } from "./lib/review-scope.ts";
+import {
+  emitHostVisible,
+  needsTextOutput,
+  reportHostStatus,
+  parseReviewReport,
+  renderReviewEntry,
+  renderReviewView,
+  REVIEW_WALL_MS,
+  reviewPayload,
+  showDiffView,
+  type ReviewReport,
+} from "./lib/review-commands.ts";
 import { skillsRoot } from "../../lib/skill-path.js";
 import { isChildSession } from "../../lib/child-session.js";
 import { appendHistory, readHistory, markInterruptedOnRestart, trimHistory, getHistoryPath } from "./lib/history.ts";
@@ -464,6 +477,21 @@ export default function (pi: ExtensionAPI) {
     }
     return container;
   });
+
+  // /review verdict entry (/diff needs no entry in the TUI — its view IS the
+  // output, but the json-mode branch persists one so the command is not silent
+  // in a stream host; both need a renderer or the entry is invisible on a later
+  // TUI resume).
+  pi.registerEntryRenderer?.("ceulen-review", (entry: any, _opts: any, theme: any) =>
+    renderReviewEntry((entry?.data ?? {}) as Parameters<typeof renderReviewEntry>[0], theme));
+  pi.registerEntryRenderer?.("ceulen-diff", (entry: any, _opts: any, theme: any) => {
+    const container = new Container();
+    const text = String((entry?.data as { text?: unknown } | undefined)?.text ?? "");
+    container.addChild(new Text(theme.fg("accent", theme.bold("Diff")), 0, 0));
+    for (const line of text.split("\n")) container.addChild(new Text(theme.fg("text", line), 0, 0));
+    return container;
+  });
+
   pi.registerCommand("subagent", {
     description: "Configure model roles (/subagent), list agents (/subagent list), agent details (/subagent <name>), role detail (/subagent @role), reload definitions (/subagent reload), history (/subagent history), worktree sandboxes (/subagent worktrees [clean])",
     getArgumentCompletions: (prefix) => {
@@ -2992,4 +3020,208 @@ ${lines.join("\n")}`;
       }
     }, { overlay: true, overlayOptions: { maxHeight: "70%" } }); // Overlay: editor stays visible below
   }
+  // ── /diff + /review ───────────────────────────────────────────────────────
+  // One shared Git scope (lib/review-scope.ts), two consumers: /diff renders
+  // it, /review hands it to the bundled `reviewer` agent as a LEAN SDK child.
+  // Both live here because the reviewer contract, the model pool and the
+  // fallback chain belong to this module — and the kill switch must gate both
+  // halves (a /review with no reviewer to dispatch is a lie).
+  const runGitScopeCommands = {
+    async collect(args: string, ctx: ExtensionContext) {
+      const parsed = parseReviewScope(args);
+      if (!parsed.ok) return { ok: false as const, error: parsed.error };
+      const collected = await collectReviewScope(ctx.cwd, parsed.scope);
+      if (!collected.ok) return { ok: false as const, error: collected.error };
+      return { ok: true as const, scope: collected.scope, requested: parsed.scope };
+    },
+  };
+
+  pi.registerCommand("diff", {
+    description: "Show the working-tree diff (staged, unstaged, untracked) in a scrollable view. Usage: /diff [--base <ref>] [-- <path>]",
+    handler: async (args, ctx) => {
+      // Host-only: an in-process child (a2a dispatch / subagent child) can be
+      // handed "/diff" as task text and pi expands extension commands by
+      // default — running one there would emit into the HOST's stdout.
+      if (isChildSession(ctx.sessionManager)) return;
+      const out = await runGitScopeCommands.collect(args, ctx);
+      if (!out.ok) {
+        // ui.notify is a no-op in print mode — a piped run would exit 0 with an
+        // empty file and no hint that the arguments were wrong.
+        reportHostStatus(ctx, out.error, "error");
+        return;
+      }
+      const { scope } = out;
+      if (ctx.mode === "tui" && ctx.hasUI) {
+        await showDiffView(ctx, scope);
+        return;
+      }
+      // json hosts have no ui.notify and /diff persists no entry (the view IS
+      // its output), so a raw text channel would emit nothing. Persist the
+      // rendered scope as an entry — that ships as an `entry_appended` event.
+      if (ctx.mode === "json") {
+        pi.appendEntry("ceulen-diff", { text: renderScope(scope, { bodies: true }) });
+        return;
+      }
+      emitHostVisible(ctx, renderScope(scope, { bodies: true }));
+    },
+  });
+
+  pi.registerCommand("review", {
+    description: "Review the working-tree diff (staged, unstaged, untracked) with the bundled reviewer agent. Sends the selected code to the reviewer model. Usage: /review [--base <ref>] [-- <path>]",
+    handler: async (args, ctx) => {
+      // TUI renders the persisted `ceulen-review` entry; only off-TUI hosts
+      // need the text channel — emitting in the TUI would render the whole
+      // report a second time as a notification.
+      // Host-only (see /diff): a child must never run a review or spend the
+      // host's reviewer model.
+      if (isChildSession(ctx.sessionManager)) return;
+      const emitReview = (text: string) => {
+        if (needsTextOutput(ctx as never)) emitHostVisible(ctx, text);
+      };
+      const out = await runGitScopeCommands.collect(args, ctx);
+      if (!out.ok) {
+        // ui.notify is a no-op in print mode — a piped run would exit 0 with an
+        // empty file and no hint that the arguments were wrong.
+        reportHostStatus(ctx, out.error, "error");
+        return;
+      }
+      const { scope } = out;
+      if (scope.files.length === 0) {
+        // This path appends no entry, so emitReview's TUI no-op would leave the
+        // user with no feedback at all — a one-line notify is not the
+        // double-render the gate exists for.
+        const view = { scopeLabel: scope.scopeLabel, failure: undefined, report: { summary: "Nothing to review — the working tree has no changes in scope.", findings: [] } };
+        pi.appendEntry("ceulen-review", view);
+        emitReview(renderReviewView(view));
+        return;
+      }
+
+      const reviewer = discoverAgents(ctx.cwd, "both", bundledAgentsDir).agents.find((a) => a.name === "reviewer");
+      if (!reviewer) {
+        const view = { scopeLabel: scope.scopeLabel, failure: "the bundled reviewer agent is not available — reinstall ceulen or check the agents directory." };
+        pi.appendEntry("ceulen-review", view);
+        emitReview(renderReviewView(view));
+        return;
+      }
+
+      // Reviewer model/effort pins + the role fallback chain, exactly as the
+      // subagent tool resolves them (no second resolution path).
+      const rolesCfg = readSubagentRoles(ctx);
+      const chain = resolveAgentModelChain(reviewer, rolesCfg);
+      if (chain.unresolved.length > 0 && chain.candidates.length === 0) {
+        const view = { scopeLabel: scope.scopeLabel, failure: `Unresolved model role(s): ${chain.unresolved.join(", ")} — fix subagent.roles.` };
+        pi.appendEntry("ceulen-review", view);
+        emitReview(renderReviewView(view));
+        return;
+      }
+      const resolved = await resolveModelWithColdStartRetry(ctx, chain.candidates);
+      if (!resolved.model) {
+        const view = {
+          scopeLabel: scope.scopeLabel,
+          failure: `no reviewer model resolved (tried: ${resolved.attempted.join(", ") || "none"}). Configure subagent.roles or a parent model.`,
+        };
+        pi.appendEntry("ceulen-review", view);
+        emitReview(renderReviewView(view));
+        return;
+      }
+
+      const subSettings = readSubagentSettings(ctx);
+      const timeouts = resolveChildTimeouts({
+        agentTimeoutMins: reviewer.timeout,
+        idleTimeoutMins: subSettings.idleTimeoutMins,
+        hardTimeoutMins: subSettings.hardTimeoutMins,
+      });
+      if (timeouts.error) {
+        const view = { scopeLabel: scope.scopeLabel, failure: timeouts.error };
+        pi.appendEntry("ceulen-review", view);
+        emitReview(renderReviewView(view));
+        return;
+      }
+
+      if (ctx.mode === "tui" && ctx.hasUI) ctx.ui.notify(`Reviewing ${scope.files.length} file(s)…`, "info");
+
+      // LEAN child: read-only built-ins only, no inherited extensions. A local
+      // user/project reviewer override can therefore never smuggle in bash or a
+      // mutator — the tool list is fixed here, not from frontmatter.
+      // Rate-limit fallback reuses runWithModelFallback (the subagent tool's
+      // single source of truth), so /review honours the same chain + thinking
+      // resolution and never invents a second resolution path.
+      const result = await runWithModelFallback<SubAgentResult>({
+        candidates: chain.candidates,
+        parentModel: ctx.model,
+        modelRegistry: ctx.modelRegistry,
+        thinkingByCandidate: chain.thinkingByCandidate,
+        defaultThinking: effectiveAgentThinking(reviewer, rolesCfg),
+        runAttempt: (model, thinkingLevel) => runSubAgent({
+          cwd: ctx.cwd,
+          systemPrompt: reviewer.systemPrompt,
+          task: reviewPayload(scope),
+          tools: ["read", "grep", "find", "ls"],
+          model,
+          modelRuntime: (ctx.modelRegistry as any).runtime,
+          authStorage: (ctx.modelRegistry as any).authStorage,
+          modelRegistry: ctx.modelRegistry,
+          signal: ctx.signal,
+          timeoutMs: timeouts.timeoutMs ?? 3 * 60_000,
+          hardTimeoutMs: REVIEW_WALL_MS,
+          agentName: "reviewer",
+          thinkingLevel,
+          loadExtensions: false,
+          projectTrusted: ctx.isProjectTrusted(),
+        }),
+        isRateLimited: (r) => isRetryableModelResult(r),
+        onExhausted: (reason, tried) => ({
+          agent: "reviewer",
+          task: "",
+          exitCode: 1,
+          status: "error" as const,
+          stopReason: "error",
+          messages: [],
+          stderr: "",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+          errorMessage: `no reviewer model available (${reason}); tried: ${tried.join(" -> ") || "none"}.`,
+        }),
+      });
+
+      const modelName = result.model ?? `${resolved.model.provider}/${resolved.model.id}`;
+      const output = getFinalOutput(result.messages);
+      if (result.status !== "success" || !output.trim()) {
+        const reason = result.errorMessage || result.stderr || (output.trim() ? `child ${result.status}` : "the reviewer returned no output");
+        const view = { scopeLabel: scope.scopeLabel, model: modelName, failure: reason };
+        pi.appendEntry("ceulen-review", view);
+        emitReview(renderReviewView(view));
+        return;
+      }
+
+      let report: ReviewReport;
+      try {
+        report = parseReviewReport(output);
+      } catch (err) {
+        const view = {
+          scopeLabel: scope.scopeLabel,
+          model: modelName,
+          failure: `unusable reviewer response — ${err instanceof Error ? err.message : String(err)}`,
+        };
+        pi.appendEntry("ceulen-review", view);
+        emitReview(renderReviewView(view));
+        return;
+      }
+
+      // Staleness: if the scope moved while the child ran, the verdict covers a
+      // tree that no longer exists. Never report that as a complete clean review.
+      let stale: string | undefined;
+      try {
+        const recollected = await collectReviewScope(ctx.cwd, out.requested);
+        if (!recollected.ok) stale = `the scope could not be re-verified (${recollected.error}) — the report may be stale.`;
+        else if (recollected.scope.fingerprint !== scope.fingerprint) stale = "the working tree changed while the reviewer ran — the report may be stale.";
+      } catch {
+        stale = "the scope could not be re-verified — the report may be stale.";
+      }
+
+      const view = { scopeLabel: scope.scopeLabel, model: modelName, report, stale };
+      pi.appendEntry("ceulen-review", view);
+      emitReview(renderReviewView(view));
+    },
+  });
+
 }
