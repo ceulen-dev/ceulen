@@ -255,15 +255,31 @@ describe("composerConfig", () => {
 });
 
 describe("module registration (core)", () => {
-  it("registers session events + thinking_level_select handlers", () => {
+  it("registers only the session lifecycle handlers", () => {
+    // thinking_level_select is deliberately NOT handled: the level is read
+    // live per render (see the regression test below). Re-adding a cached
+    // label + event handler reintroduces the lag this pins.
     const events = new Map<string, unknown>();
     composerModule({ on: (name: string, h: unknown) => events.set(name, h) } as never);
-    assert.deepEqual([...events.keys()].sort(), ["session_shutdown", "session_start", "thinking_level_select"]);
+    assert.deepEqual([...events.keys()].sort(), ["session_shutdown", "session_start"]);
   });
 
-  it("thinking_level_select updates the live level without a session restart", async () => {
+  it("band shows the live level on the FIRST render after a change, before any event", async () => {
+    // The reported Windows bug: Shift+Tab printed "Thinking level: high" while
+    // the band still said medium for a while. pi awaits extension handlers
+    // sequentially in load order, so composer's label assignment was parked
+    // behind classifier's fs-backed audit — the frame painted the stale label
+    // and nothing repainted it. The level must therefore come from the LIVE
+    // ctx getter, not from a primitive an event has to refresh.
+    const state = { level: "medium" };
+    // stubCtx merges overrides with a spread, which READS an accessor instead
+    // of copying it — so the getter is installed after the stub is built.
+    const ctx = stubCtx();
+    Object.defineProperty(ctx as unknown as object, "thinkingLevel", {
+      get: () => state.level,
+      configurable: true,
+    });
     const events = new Map<string, (e: unknown, c: never) => Promise<void>>();
-    const ctx = stubCtx({ thinkingLevel: "high" });
     composerModule({ on: (name: string, h: never) => events.set(name, h), getSettings: () => ({ compaction: { enabled: true } }) } as never);
     await events.get("session_start")!({}, ctx);
     applyShape("band", ctx);
@@ -273,11 +289,17 @@ describe("module registration (core)", () => {
       const lines = ed.render(120).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
       return lines.find((l) => l.includes("π >")) ?? lines[0]!;
     };
-    const ed1 = factoryOf()({ terminal: { rows: 30 }, requestRender() {} }, { borderColor: (s: string) => s }, {});
-    assert.ok(render(ed1).includes("· high"), "session_start ctx level");
-    await events.get("thinking_level_select")!({ type: "thinking_level_select", level: "max", previousLevel: "high" }, ctx);
-    const ed2 = factoryOf()({ terminal: { rows: 30 }, requestRender() {} }, { borderColor: (s: string) => s }, {});
-    assert.ok(render(ed2).includes("· max"), "event updates the level live");
+    const band = () => render(factoryOf()({ terminal: { rows: 30 }, requestRender() {} }, { borderColor: (s: string) => s }, {}));
+
+    assert.ok(band().includes("· medium"), "session_start level");
+    // What pi's setThinkingLevel mutates synchronously — no event fires in
+    // this window, which is exactly the frame that used to be stale.
+    state.level = "high";
+    assert.ok(band().includes("· high"), "first render after the change reads the live level");
+
+    // The event path is now inert but harmless: the getter already moved.
+    state.level = "max";
+    assert.ok(band().includes("· max"), "still live after a further change");
   });
 });
 

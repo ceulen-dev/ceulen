@@ -1944,3 +1944,41 @@ Wave 1: first two production modules merged into the bundle.
 ## 0.1.0 — 2026-09-21
 
 Name reservation + bundle scaffold.
+## 0.35.1 — 2026-12-02
+
+**The status band's thinking level no longer lags behind the transcript.** On
+Windows, Shift+Tab printed `Thinking level: high` while the band still read
+`medium`, correcting itself only after several seconds.
+
+`composer` kept the level as a module-scope string, seeded once from
+`session_start`'s ctx and refreshed by the `thinking_level_select` event. pi's
+`ctx.thinkingLevel` is a **live getter** over the agent state, and pi awaits
+extension handlers **sequentially in load order** — `classifier` (registry
+index 3) before `composer` (index 6), with `think-gate`'s handler ending in an
+fs-backed audit. The band's frame is scheduled on a 16 ms timer, so it painted
+the stale string; because the handler only assigned the variable and never
+requested a render, nothing repainted it until an unrelated frame. Two rapid
+presses could also apply the assignments out of order.
+
+Reading the getter per render removes the whole failure class: there is no
+cached value to lag, reorder, or leave unpainted. The `thinking_level_select`
+handler is deleted outright. `ctx.thinkingLevel` is already inside `shapeData`'s
+existing try/catch, so a disposed ctx degrades to a blank segment rather than a
+dead editor.
+
+- **Removed** `liveThinkingLevel`, its `session_start` capture, and the
+  `thinking_level_select` handler (`composer`). The module now registers only
+  the session lifecycle events; other status data (branch/git/stats/name
+  caches, `liveAutoCompact`) is deliberately still cached, and the header says
+  so.
+- **Regression test** renders the band from a live `thinkingLevel` getter and
+  asserts the new level on the FIRST render after the state changes, with no
+  event fired — the exact frame that used to be stale. Verified to fail against
+  the pre-fix source.
+
+Found by reasoning from pi's internals, not by a flake: the earlier hypothesis
+that a clamp-absorbed cycle step suppresses the event was **wrong** — a clamp
+that leaves the effective level unchanged also leaves agent state unchanged, so
+no desync. Every real change does emit; the defect was latency and ordering in
+delivery, which is why the wrong value was transient rather than permanent.
+

@@ -13,6 +13,14 @@
  * startup/new/resume/fork/reload, and pi's beforeSessionInvalidate clears
  * custom editors before the replacement session's session_start re-arms this
  * handler (same reliance as the usage module's ctx grab).
+ *
+ * The thinking level is read LIVE per render, never cached (other status data
+ * still is — see branchCache/gitCache/statsCache/liveAutoCompact):
+ * `ctx.thinkingLevel` is a getter over pi's agent state (runner.js
+ * createContext), and pi awaits extension `thinking_level_select` handlers
+ * sequentially in load order — so a cached level painted stale for a frame and
+ * was never repainted (this module's handler requested no render). See
+ * `shapeData`.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -127,11 +135,6 @@ let branchCache: { cwd: string; branch: string | null; at: number } | undefined;
  *  Read from pi's own merged settings once per session (default on, pi parity). */
 let liveAutoCompact: boolean | undefined;
 
-/** Live thinking level — session_start's ctx value, then the
- *  `thinking_level_select` events (the ctx captured by session_start goes
- *  stale after a replacement session, so the event is the update path). */
-let liveThinkingLevel: string | undefined;
-
 function readAutoCompact(pi: ExtensionAPI): boolean | undefined {
   try {
     return (pi.getSettings?.() as { compaction?: { enabled?: boolean } } | undefined)?.compaction?.enabled ?? true;
@@ -187,7 +190,15 @@ function shapeData(ctx: ExtensionContext | undefined): BandData {
     return {
       model: ctx.model?.name,
       provider: model?.provider,
-      thinkingLevel: liveThinkingLevel,
+      // Read the LIVE getter, never a cached primitive: pi awaits extension
+      // handlers sequentially in load order (runner.js emit), and this
+      // module's `thinking_level_select` assignment sat behind the classifier
+      // module's fs-backed audit — so a cached label painted one frame late
+      // (or applied out of order under two overlapping emits) and, because
+      // the handler never requested a render, stayed wrong until an unrelated
+      // frame. ctx.thinkingLevel is a getter over the live agent state, so
+      // reading it per render cannot lag or reorder.
+      thinkingLevel: ctx?.thinkingLevel,
       cwd: ctx.cwd ? displayCwd(ctx.cwd) : undefined,
       branch: ctx.cwd ? currentBranch(ctx.cwd) : null,
       git: ctx.cwd ? currentGitStats(ctx.cwd) : null,
@@ -296,12 +307,7 @@ export default function composerModule(pi: ExtensionAPI): void {
     if (isChildSession(ctx.sessionManager)) return;
     liveCtx = ctx;
     liveAutoCompact = readAutoCompact(pi);
-    liveThinkingLevel = ctx.thinkingLevel;
     applyShape(readComposerShape(), ctx);
-  });
-  pi.on("thinking_level_select", async (event, ctx) => {
-    if (isChildSession(ctx.sessionManager)) return; // module-scope label — host-owned
-    liveThinkingLevel = event.level;
   });
   pi.on("session_shutdown", async (_event, ctx) => {
     if (isChildSession(ctx.sessionManager)) return;
