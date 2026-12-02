@@ -191,7 +191,7 @@ In `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json` — a 
 
 The core set — router, usage, ux, classifier, composer, advisor, and the `/config` panel itself — is always on and never appears in the kill-switch list.
 
-**Tool loading**: most tools register *deferred* — not declared to the model, loaded on demand by `tool_search` (pi activates it for you). Declared every request: the hot core (subagent, herdr, todo, write_plan, ask_user_question, apply_patch, str_replace_editor, web_search/extract/screenshot/interact, ffgrep/fffind, advisor, classify, think) plus four tools promoted in the 2026-10-08 usage re-eval — `munin_search`, `munin_get`, `github`, `ux_audit`. Everything else stays discover-only, keeping the standing token cost small no matter how many tools ceulen ships.
+**Tool loading:** Ceulen activates `tool_search` so the model can load deferred tools on demand. For a known tool such as `classify` or `str_replace_editor`, search its exact name with `limit: 1`. Core workflow tools such as `apply_patch`, `subagent`, `goal`, the Munin search/get/store trio, and Serena navigation stay direct when enabled. Deferring `classify` does not affect internal classifier routing. See [`extensions/lib/registry.ts`](extensions/lib/registry.ts) for the full deferred list.
 
 ## License
 

@@ -1,3 +1,36 @@
+## 0.35.0 — 2026-12-02
+
+**The two tools no session actually called now load on demand.** `classify` and
+`str_replace_editor` are deferred; `apply_patch` and internal classifier
+routing are unchanged.
+
+Live A/B on the exact `router/combo/deepseek-v4.1-flash` route at `high`
+(28 fresh sessions, MCP off): the first request declares **34 tools instead of
+36** and reports ~**880 fewer input tokens (3.3%)** on matched tasks. Both
+versions completed 8/10 initial trials inside the same time limit, and the
+deferred arm recovered a deliberately failed `edit` with `apply_patch` 2/2.
+Searches for the exact name with `limit: 1` loaded and ran the requested tool
+4/4, at the cost of one extra model request when it is needed. This is a
+standing-context reduction — not a measured speed or accuracy gain.
+
+- **`classify` deferred** (`classifier` module): the model-facing tool moves to
+  the registry's `deferredTools`. Internal routing — subagent tier/thinking,
+  jfind's judge, plan's `planGate`, the think gate, web backend selection — goes
+  through `askJev`, so it is untouched. Plan mode still treats it as read-only.
+- **`str_replace_editor` deferred** (`repair` module): the DSH-pair legacy
+  editor loads on demand. `apply_patch` stays direct because the edit-mismatch
+  escalation names it, and `/rewind` never journaled this tool anyway. Plan mode
+  still hard-blocks it.
+- **Deliberately NOT changed**: Serena's seven navigation tools, the browser
+  pair (`web_screenshot`/`web_interact` — use was concentrated in one UI
+  session), Munin's search/get/store trio, `github`, `ux_audit`, and the
+  lifecycle tools. Evidence for each is a small sample, and the cost of getting
+  a first-step or terminal tool wrong is a lost session, not a few tokens.
+- `registry.test.ts` pins the new tier next to the existing promoted-tool
+  guards, so a silent revert fails CI. README's tool-loading paragraph now
+  describes the mechanism instead of listing every direct tool, which had
+  drifted twice.
+
 ## 0.34.1 — 2026-12-01
 
 **Test-placement fix; the 0.34.0 tarball was built from the pre-fix tag.**

@@ -49,6 +49,14 @@ describe("isProjectTrusted", () => {
 });
 
 describe("deferredTools tiers", () => {
+  it("defers the model-facing classifier and legacy editor but not patch recovery", async () => {
+    const { MODULES } = await import("./registry.js");
+    const deferred = (module: string) => MODULES.find((m) => m.name === module)?.deferredTools ?? [];
+    assert.ok(deferred("classifier").includes("classify"));
+    assert.ok(deferred("repair").includes("str_replace_editor"));
+    assert.ok(!deferred("repair").includes("apply_patch"));
+  });
+
   // 2026-10-08 usage re-eval: these four were promoted from deferred to
   // direct. 2026-10-12 munin-loop incident: munin_store joined them — a
   // deferred store vanished from the live schema across plan-mode/branch

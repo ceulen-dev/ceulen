@@ -120,7 +120,8 @@ export const MODULES: ModuleEntry[] = [
   // Classifier right after router: its classify tool resolves decision models
   // from the router provider's registry catalog (needs router registered, not
   // the module object itself — order is for /config grouping readability).
-  { name: "classifier", core: true, category: "Model", describe: "System One decision models (Jev): classify tool + bash permission auto-approve, via router-discovered models.", load: classifierModule, config: classifierConfig },
+  // Only the model-facing tool is deferred; internal routing calls askJev directly.
+  { name: "classifier", core: true, category: "Model", describe: "System One decision models (Jev): classify tool + bash permission auto-approve, via router-discovered models.", load: classifierModule, config: classifierConfig, deferredTools: ["classify"] },
   // Advisor right after classifier: second-model reviewer (turn-end notes +
   // the on-demand `advisor` tool) with a catalogue-backed model picker in /config.
   // CORE: the advisor is always loaded — its real off-switch is the model chain
@@ -176,7 +177,8 @@ export const MODULES: ModuleEntry[] = [
   // ── Tools ─────────────────────────────────────────────────────────────
   // Repair first in the section: it wraps the built-in tools; serena/fff ride
   // on top (no load-order dependency — hooks resolve at call time).
-  { name: "repair", category: "Tools", describe: "Tool-call hardening: schema argument repair, edit mismatch retry, destructive-command guard. Wraps the built-in tools once; adds apply_patch + str_replace_editor.", load: repairModule, config: repairConfig },
+  // Keep apply_patch direct for edit recovery; the legacy editor is on demand.
+  { name: "repair", category: "Tools", describe: "Tool-call hardening: schema argument repair, edit mismatch retry, destructive-command guard. Wraps the built-in tools once; adds apply_patch + str_replace_editor.", load: repairModule, config: repairConfig, deferredTools: ["str_replace_editor"] },
   { name: "serena", category: "Tools", describe: "Serena semantic code tools via a persistent Python worker.", load: serenaModule, deferredTools: [
     // The 2026-11-18 usage re-eval promoted the SEVEN navigation tools direct
     // (same rationale as ux_audit/github/munin_search on 2026-10-08): a
