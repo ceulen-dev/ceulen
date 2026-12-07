@@ -1,3 +1,13 @@
+## 0.35.2 — 2026-12-05
+
+- Support Pi 1.8.0 in both peer dependency ranges.
+- `/config` panel and submenu search now accept encoded printable keys (such
+  as shifted letters and punctuation in xterm) on Pi 1.8.0. Older Pi releases
+  keep their existing key handling.
+- Pi 1.8.0 saves new sessions, forks and clones to the cwd's default session
+  directory even when the original transcript was opened by path. Use
+  `--session-dir` if you want them saved to a specific folder.
+
 ## 0.35.0 — 2026-12-02
 
 **The two tools no session actually called now load on demand.** `classify` and

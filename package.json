@@ -1,6 +1,6 @@
 {
   "name": "ceulen",
-  "version": "0.35.1",
+  "version": "0.35.2",
   "description": "Ceulen — the Pi coding agent, fully dressed: one bundle extension carrying the full toolkit with a single /ceulen config command.",
   "type": "module",
   "license": "MIT",
@@ -53,8 +53,8 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=0.99.1 <1.8.0",
-    "@earendil-works/pi-tui": ">=0.99.1 <1.8.0",
+    "@earendil-works/pi-coding-agent": ">=0.99.1 <1.9.0",
+    "@earendil-works/pi-tui": ">=0.99.1 <1.9.0",
     "typebox": "*"
   },
   "devDependencies": {

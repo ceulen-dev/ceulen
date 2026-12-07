@@ -37,8 +37,10 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Input, fuzzyFilter, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import * as tui from "@earendil-works/pi-tui";
 import type { Component, KeybindingsManager } from "@earendil-works/pi-tui";
+
+const { Input, fuzzyFilter, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } = tui;
 
 // ---------------------------------------------------------------------------
 // Row model
@@ -389,14 +391,14 @@ export function joinCompletion(raw: string, itemValue: string, cursor?: number):
   return `${head}, ${itemValue}${after}`;
 }
 
-/** Extract the printable text of a keypress (single printable grapheme), or
- *  undefined for control sequences. Used by type-to-search. */
+/** Extract printable text for type-to-search, including encoded keypresses. */
 export function printableText(data: string): string | undefined {
   if (data.length === 0) return undefined;
-  // Control chars, escape sequences, and bare/paired control codes → no text.
+  // ponytail: Pi <1.8 has no decoder; retain its existing escape handling.
+  if (data.startsWith("\u001b")) return tui.isKeyRelease?.(data) ? undefined : tui.decodePrintableKey?.(data);
+  // Keep plain and multi-character input unchanged, except bare control codes.
   if (data.length === 1 && data.charCodeAt(0) < 0x20) return undefined;
   if (data.charCodeAt(0) === 0x7f) return undefined;
-  if (data.startsWith("\u001b")) return undefined;
   return data;
 }
 
@@ -459,7 +461,7 @@ export class ConfigPanelModel implements Component {
   private flat: PanelRow[] = [];
   private selected = 0;
   private editing: PanelRow | null = null;
-  private input: Input | null = null;
+  private input: tui.Input | null = null;
   /** Live suggestion list while editing a row that has completions. */
   private suggestions: PanelCompletionItem[] = [];
   private lastFilteredValue: string | null = null;

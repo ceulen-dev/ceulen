@@ -360,6 +360,12 @@ describe("panel kernel v2 — type to search", () => {
     m.onClose = () => { closed++; };
     m.handleInput("m");
     assert.equal(m.filter, "m");
+    // Encoded keys reach the filter through handleInput, not just the helper:
+    // a reordered binding that swallowed them would fail here.
+    m.handleInput("\x1b[27;2;65~");
+    assert.equal(m.filter, "mA", "shifted letter appends to the search");
+    m.handleInput("\u007f");
+    assert.equal(m.filter, "m");
     let out = m.render(110).map(plain);
     assert.ok(out.some((l) => l.includes("▸ m")), "banner shows the query");
     assert.ok(out.some((l) => l.includes("matches")), "match count renders");
@@ -517,6 +523,15 @@ describe("panel kernel v2 — pure helpers", () => {
     assert.equal(printableText("\u007f"), undefined);
     assert.equal(printableText("a"), "a");
     assert.equal(printableText("é"), "é");
+    assert.equal(printableText("a: value"), "a: value");
+  });
+
+  it("printableText decodes shifted input, but not release or shortcut events", () => {
+    assert.equal(printableText("\x1b[27;2;65~"), "A"); // xterm modifyOtherKeys
+    assert.equal(printableText("\x1b[27;2;58~"), ":");
+    assert.equal(printableText("\x1b[97:65;2u"), "A"); // Kitty CSI-u
+    assert.equal(printableText("\x1b[97:65;2:3u"), undefined);
+    assert.equal(printableText("\x1b[27;5;97~"), undefined); // Ctrl+A
   });
 });
 
