@@ -36,8 +36,9 @@ export default function (pi: ExtensionAPI) {
   // Uses the latest session ctx (ExtensionAPI carries no modelRegistry).
   // ponytail: 5-min tick + 15-min TTL constants, no env knob until asked.
   let lastCtx: ExtensionContext | undefined;
+  let periodicRefresh: ReturnType<typeof setInterval> | undefined;
   if (!isChildFactory) {
-    const periodicRefresh = setInterval(() => {
+    periodicRefresh = setInterval(() => {
       if (!lastCtx) return;
       void maybeRefreshCatalog(lastCtx).catch(() => { /* transient — next tick retries */ });
     }, 5 * 60_000);
@@ -84,6 +85,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", (_event, ctx) => {
     if (isChildSession(ctx.sessionManager)) return;
     lastCtx = undefined;
+    if (periodicRefresh) {
+      clearInterval(periodicRefresh);
+      periodicRefresh = undefined;
+    }
   });
 }
 

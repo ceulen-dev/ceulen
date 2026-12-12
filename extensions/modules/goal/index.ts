@@ -98,10 +98,23 @@ export default function goalModule(pi: ExtensionAPI): void {
     }
   };
 
+  const syncGoalTool = (): void => {
+    if (typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
+    const needGoal = !!goal && goal.status !== "complete" && goal.status !== "stopped";
+    const active = pi.getActiveTools();
+    const hasGoal = active.includes("goal");
+    if (needGoal && !hasGoal) {
+      pi.setActiveTools([...active, "goal"]);
+    } else if (!needGoal && hasGoal) {
+      pi.setActiveTools(active.filter((t) => t !== "goal"));
+    }
+  };
+
   const commit = (next: GoalState | undefined, ctx?: Pick<ExtensionContext, "ui">): void => {
     goal = next;
     if (next) pi.appendEntry(GOAL_ENTRY, next);
     setStatus(ctx);
+    syncGoalTool();
   };
 
   const notify = (ctx: Pick<ExtensionContext, "ui">, message: string, level: "info" | "warning" | "error" = "info"): void => {
@@ -472,6 +485,7 @@ export default function goalModule(pi: ExtensionAPI): void {
       goal = goal ? { ...goal, status: "stopped" } : undefined;
       if (goal) pi.appendEntry(GOAL_ENTRY, goal);
       setStatus(ctx);
+      syncGoalTool();
       notify(ctx, `Goal stopped: ${reason}. ${goal?.objective ?? ""}`, "warning");
       return;
     }
@@ -531,6 +545,7 @@ export default function goalModule(pi: ExtensionAPI): void {
     } catch {
       /* rehydration is best-effort */
     }
+    syncGoalTool();
   });
 
   // test seam — module-scoped state introspection

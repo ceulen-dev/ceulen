@@ -38,13 +38,12 @@ describe("plan mode — toggle", () => {
     assert.ok(h.entryTypes.includes("ceulen-plan"), "state persisted");
   });
 
-  it("/plan toggles back and restores the original tool set (plan tools stay)", async () => {
+  it("/plan toggles back, restores the original tool set, and deactivates write_plan", async () => {
     const h = await start();
     await h.commands.plan.handler("", h.ctx({ cwd: REPO }));
     await h.commands.plan.handler("", h.ctx({ cwd: REPO }));
-    // write_plan/ask_user_question are session-visible tools: they must stay
-    // active after exit (the model can refine a plan during execution).
-    assert.deepEqual(h.activeTools().sort(), ["bash", "read", "edit", "write", "grep", "write_plan", "ask_user_question"].sort());
+    // ask_user_question stays active across modes; write_plan is gated to plan mode.
+    assert.deepEqual(h.activeTools().sort(), ["bash", "read", "edit", "write", "grep", "ask_user_question"].sort());
   });
 
   it("/plan rejects arguments", async () => {

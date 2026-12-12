@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { atomicWriteJson } from "../../../lib/settings-io.js";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -120,10 +121,7 @@ export function writeRouterSection(patch: { baseUrl?: string; enableReasoning?: 
   if (patch.baseUrl !== undefined) router.baseUrl = normalizeUrl(patch.baseUrl);
   if (patch.enableReasoning !== undefined) router.enableReasoning = patch.enableReasoning;
   settings.router = router;
-  mkdirSync(dirname(globalSettingsPath()), { recursive: true });
-  const tmp = globalSettingsPath() + ".tmp";
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, globalSettingsPath());
+  atomicWriteJson(globalSettingsPath(), settings, 0o600);
 }
 
 export function configSummary(settings: RouterSettings): string {

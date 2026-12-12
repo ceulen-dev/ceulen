@@ -11,7 +11,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { row, type PanelGroup } from "../../lib/panel.js";
 import type { ModuleConfig } from "../../lib/registry.js";
-import { agentDirs } from "../../lib/registry.js";
+import { agentDirs } from "../../lib/settings-io.js";
 import { writeSecretEnvs } from "../../lib/env.js";
 import { findEnvValue } from "./lib/config.js";
 import {

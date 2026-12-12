@@ -92,8 +92,8 @@ export function isPrivateHost(hostname: string): boolean {
   // beyond ::1, multicast (ff00::/8).
   if (/^fe[89ab][0-9a-f]:/.test(h)) return true; // link-local
   if (/^f[cd][0-9a-f]{2}:/.test(h)) return true; // ULA fc00::/7
-  if (/^::1?$/.test(h)) return false; // ::1 loopback allowed
-  if (h === "::") return true; // unspecified
+  if (h === "::1") return false; // ::1 loopback allowed
+  if (h === "::" || h === "0:0:0:0:0:0:0:0") return true; // unspecified
   if (/^ff[0-9a-f]{2}:/.test(h)) return true; // multicast
   return false;
 }
@@ -154,6 +154,46 @@ function assertGatewayUrl(rawUrl: string, origins: Set<string>): void {
   }
 }
 
+async function fetchWithSafeRedirects(
+  initialUrl: string,
+  init: RequestInit & { headers?: Record<string, string> },
+  gatewayOrigins?: Set<string>,
+  maxHops = 3,
+): Promise<Response> {
+  let current = initialUrl;
+  let method = init.method ?? "GET";
+  let body = init.body;
+  const origOrigin = new URL(initialUrl).origin;
+  const baseHeaders: Record<string, string> = { ...(init.headers ?? {}) };
+  for (let hop = 0; ; hop++) {
+    if (gatewayOrigins) assertGatewayUrl(current, gatewayOrigins);
+    else assertSafeUrl(current);
+    const sameOrigin = new URL(current).origin === origOrigin;
+    const reqHeaders: Record<string, string> = sameOrigin
+      ? baseHeaders
+      : Object.fromEntries(
+          Object.entries(baseHeaders).filter(([k]) => {
+            const lk = k.toLowerCase();
+            return lk !== "authorization" && lk !== "x-api-key";
+          }),
+        );
+    const resp = await fetch(current, { ...init, method, body, headers: reqHeaders, redirect: "manual" });
+    if ([301, 302, 303, 307, 308].includes(resp.status)) {
+      void resp.body?.cancel().catch(() => {});
+      if (hop >= maxHops) throw new Error(`A2A request exceeded max redirects (${maxHops})`);
+      const loc = resp.headers.get("location");
+      if (!loc) throw new Error(`A2A redirect ${resp.status} without location`);
+      current = new URL(loc, current).toString();
+      if (resp.status === 303 || ((resp.status === 301 || resp.status === 302) && method === "POST")) {
+        method = "GET";
+        body = undefined;
+      }
+      continue;
+    }
+    return resp;
+  }
+}
+
 export async function fetchCard(
   baseUrl: string,
   headers: Record<string, string>,
@@ -169,9 +209,9 @@ export async function fetchCard(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    let resp = await fetch(cardUrl(baseUrl), { headers, signal: ctrl.signal });
+    let resp = await fetchWithSafeRedirects(cardUrl(baseUrl), { headers, signal: ctrl.signal }, gatewayOrigins);
     if (resp.status === 404) {
-      resp = await fetch(legacyCardUrl(baseUrl), { headers, signal: ctrl.signal });
+      resp = await fetchWithSafeRedirects(legacyCardUrl(baseUrl), { headers, signal: ctrl.signal }, gatewayOrigins);
     }
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return (await resp.json()) as AgentCard;
@@ -211,16 +251,20 @@ async function postJsonRpc(
   try {
     let resp: Response;
     try {
-      resp = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "A2A-Version": PROTOCOL_VERSION,
-          ...headers,
+      resp = await fetchWithSafeRedirects(
+        url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "A2A-Version": PROTOCOL_VERSION,
+            ...headers,
+          },
+          body: JSON.stringify(body),
+          signal: ctrl.signal,
         },
-        body: JSON.stringify(body),
-        signal: ctrl.signal,
-      });
+        gatewayOrigins,
+      );
     } catch (e: any) {
       if (ctrl.signal.aborted) {
         throw new Error(
@@ -473,7 +517,22 @@ async function sendTask(opts: {
   // private-range, so the SSRF pin refuses it). Only non-gateway peers use the
   // card-derived rpcUrl.
   const rpcTarget = peer.viaGateway ? peer.url.replace(/\/+$/, "") : rpcUrl(peer.url, card);
-  const resp = await postJsonRpc(rpcTarget, rpcBody, headers, timeout, gwOrigins);
+  // Do not forward configured peer credentials to a different origin advertised
+  // by an untrusted remote Agent Card.
+  let rpcHeaders = headers;
+  try {
+    if (new URL(rpcTarget).origin !== new URL(peer.url).origin) {
+      rpcHeaders = Object.fromEntries(
+        Object.entries(headers).filter(([k]) => {
+          const lk = k.toLowerCase();
+          return lk !== "authorization" && lk !== "x-api-key";
+        }),
+      );
+    }
+  } catch {
+    /* assertSafeUrl will reject malformed URLs */
+  }
+  const resp = await postJsonRpc(rpcTarget, rpcBody, rpcHeaders, timeout, gwOrigins);
   metrics.recordLatency(Date.now() - started);
   if (resp.error) {
     const msg = resp.error.message || JSON.stringify(resp.error);

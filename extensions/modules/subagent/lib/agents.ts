@@ -10,7 +10,11 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+
+/** Absolute path to ceulen's bundled agents directory (`extensions/modules/subagent/agents`). */
+export const BUNDLED_AGENTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "agents");
 
 export type AgentScope = "user" | "project" | "both";
 

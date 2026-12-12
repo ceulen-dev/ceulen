@@ -32,6 +32,7 @@ import {
 import { getZcodeSigningManager, applyZcodeSigningHeaders, pickZcodeCredential } from "./lib/signing.js";
 import { defaultThrottlePaths, throttleZaiDispatch } from "./lib/throttle.js";
 import { getZaiSettings, type ZaiResolvedSettings, type ZaiSettingSource } from "./lib/settings.js";
+import { isChildSession } from "../../lib/child-session.js";
 
 /** stderr debug, gated like the rest of ceulen (`CEULEN_ZAI_DEBUG`). */
 function note(message: string): void {
@@ -119,6 +120,7 @@ export default function (pi: ExtensionAPI) {
   // session_start: the trusted project layer is readable now — re-register if
   // it flips the endpoint (no-op otherwise, so this is cheap).
   pi.on("session_start", (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     const s = settingsFor(ctx);
     if (s.baseUrl !== registeredBaseUrl) {
       note(`session_start: baseUrl ${registeredBaseUrl} → ${s.baseUrl} (${s.sources.baseUrl})`);

@@ -10,7 +10,7 @@ description: >
   of view. Use when starting a new UI project with no existing design system,
   when Step 0 (Own the system) of the ux-design method has nothing to reuse,
   or when asked for a starter token set. These are REFERENCES only —
-  pi-ux never bundles CSS.
+  the `ux` module never bundles CSS.
 argument-hint: ""
 license: MIT
 ---

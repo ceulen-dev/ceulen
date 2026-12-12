@@ -9,9 +9,10 @@
 // No write side needs env precedence — these are switches, not secrets, and a
 // repo file must not change how the model's commands execute (global only).
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { atomicWriteJson } from "../../../lib/settings-io.js";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 export interface RtkSettings {
   mode: "supported-only" | "off";
@@ -58,8 +59,5 @@ export function writeRtkSection(patch: { mode?: "supported-only" | "off"; chaine
   if (patch.mode !== undefined) c.mode = patch.mode;
   if (patch.chained !== undefined) c.chained = patch.chained;
   settings.rtk = c;
-  mkdirSync(dirname(settingsPath()), { recursive: true });
-  const tmp = settingsPath() + ".tmp";
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, settingsPath());
+  atomicWriteJson(settingsPath(), settings, 0o600);
 }

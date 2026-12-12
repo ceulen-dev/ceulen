@@ -18,6 +18,7 @@
 
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { Container, Markdown, SelectList, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
@@ -89,19 +90,8 @@ import { startBackgroundTask,
 } from "./lib/background.ts";
 import { parseStructuredResult } from "./lib/result.ts";
 import { formatChainReport } from "./lib/render.ts";
-import { collectReviewScope, parseReviewScope, renderScope } from "./lib/review-scope.ts";
-import {
-  emitHostVisible,
-  needsTextOutput,
-  reportHostStatus,
-  parseReviewReport,
-  renderReviewEntry,
-  renderReviewView,
-  REVIEW_WALL_MS,
-  reviewPayload,
-  showDiffView,
-  type ReviewReport,
-} from "./lib/review-commands.ts";
+import { renderReviewEntry } from "./lib/review-commands.ts";
+import { registerReviewCommands } from "./commands/review.ts";
 import { skillsRoot } from "../../lib/skill-path.js";
 import { isChildSession } from "../../lib/child-session.js";
 import { appendHistory, readHistory, markInterruptedOnRestart, trimHistory, getHistoryPath } from "./lib/history.ts";
@@ -109,6 +99,7 @@ import { herdrCli } from './lib/herdr.ts';
 import {
   appTabCloseBlockers,
   cancelAppAgent,
+  clearHerdrAppRegistry,
   closeAppTab,
   collectAppResult,
   executeHerdrAppTask,
@@ -130,6 +121,7 @@ import {
 } from "./lib/herdr-app.ts";
 import {
   cancelRexAgent,
+  clearRexRegistry,
   closeRexWindow,
   collectRexResult,
   executeRexTask,
@@ -156,6 +148,7 @@ export const herdrHeartbeat = { intervalMs: 30_000 };
 import {
   cancelAgent,
   canCloseHerdrTab,
+  clearHerdrRegistry,
   collectResult,
   executeHerdrTask,
   forgetHerdrAgent,
@@ -351,9 +344,8 @@ export default function (pi: ExtensionAPI) {
     (listener) => threadStore.subscribe(listener),
   );
 
-  // Resolve bundled agents directory relative to this module file
-  // (upstream: extensions/index.ts → ../agents; ceulen module: ./agents)
-  const bundledAgentsDir = path.resolve(__dirname, "agents");
+  // Resolve bundled agents directory relative to this module file (ESM-safe)
+  const bundledAgentsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "agents");
 
   // The review skill ships via its OWN resources_discover dir (munin/cron
   // pattern) so the kill-switch gates it: disabled subagent module ⇒ factory
@@ -380,6 +372,15 @@ export default function (pi: ExtensionAPI) {
       registry: ctx?.modelRegistry,
       agentNames: () => discoverAgents(ctx?.cwd ?? process.cwd(), "both", bundledAgentsDir).agents.map((a) => a.name),
     });
+    // Gate the `herdr` oversight tool on multiplexer presence so non-multiplexer
+    // sessions save ~540 standing tokens/request.
+    if (typeof pi.getActiveTools === "function" && typeof pi.setActiveTools === "function") {
+      const inMultiplexer = Boolean(process.env.HERDR_ENV || process.env.HC_TERMINAL_ID || process.env.REX_SESSION);
+      const active = pi.getActiveTools();
+      if (!inMultiplexer && active.includes("herdr")) {
+        pi.setActiveTools(active.filter((t) => t !== "herdr"));
+      }
+    }
     // Clear any widget from a prior session.
     if (ctx.mode === "tui") widget.clearWidgetIfIdle(ctx);
     // Reclaim crashed runs' worktree sandboxes (fire-and-forget: never blocks
@@ -395,11 +396,25 @@ export default function (pi: ExtensionAPI) {
     } catch { /* history file not writable — non-fatal */ }
   });
 
-  // Clear the widget + abort background tasks on shutdown.
+  // Track live renderCall intervals and an open /agent thread viewer so
+  // session_shutdown tears them down even if a tool call aborts or unmounts.
+  const activeRenderIntervals = new Set<ReturnType<typeof setInterval>>();
+  let activeViewerDone: (() => void) | null = null;
+
+  // Clear the widget + abort background tasks + release viewer/timers on shutdown.
   pi.on("session_shutdown", (_event, ctx) => {
     if (isChildSession(ctx.sessionManager)) return;
     widget.dispose();
     clearBackgroundTasks();
+    if (activeViewerDone) {
+      try { activeViewerDone(); } catch { /* viewer already unmounted */ }
+      activeViewerDone = null;
+    }
+    for (const timer of activeRenderIntervals) clearInterval(timer);
+    activeRenderIntervals.clear();
+    clearHerdrRegistry();
+    clearHerdrAppRegistry();
+    clearRexRegistry();
   });
 
   // Inject available agent catalog into system prompt for semantic auto-delegation
@@ -763,16 +778,13 @@ ${lines.join("\n")}`;
     parameters: SubagentParams,
     promptSnippet: "Delegate tasks to specialized sub-agents with automatic role-based model routing",
     promptGuidelines: [
-      "Use subagent to delegate work that would flood the main context with search results or file contents.",
-      "Modes: single {agent, task}, parallel {tasks: [...]} (max 8, 4 concurrent), chain {chain: [...]} (sequential with {previous}).",
-      "Bundled agents: scout (fast recon), tester (verification), worker (implementation), planner (planning), reviewer (review). Model tier + thinking are auto-routed per task via the classifier; roles pin the pools (/config → Tasks → Subagents).",
       "For background single tasks use background:true — you will be notified on completion; DO NOT poll or sleep.",
-      'Task control by taskId: operation "status" (snapshot + liveness age), "wait" (block until settled or waitTimeoutMs, then snapshot), "cancel" (abort). A task producing output is NEVER hard-killed; only total silence (idle timeout) aborts it. "STALLED" in a snapshot means no child activity — cancel it or keep waiting.',
+      'Task control by taskId: operation "status" (snapshot + liveness age), "wait" (block until settled or waitTimeoutMs), "cancel" (abort). A task producing output is NEVER hard-killed; only idle timeout aborts it.',
       "Set solutionSpace when a task's openness isn't obvious from its text — it feeds tier/thinking routing.",
-      "Inside herdr (TUI or app) or Rex, a single dispatch that names neither runner nor background may be sent to background by the task classifier (long/self-contained work) — pass runner or background explicitly to force one.",
-      "Worktree-sandboxed agents return their diff as a patch block in the result; pass merge: \"3way\" to auto-apply it to the parent checkout (git apply --3way; conflicts reported, never silently resolved).",
-      `Runner: "sdk" runs agents in-process (lean, default outside a multiplexer); "herdr" delegates to visible interactive pi panes (one tab per agent type, one pane per instance) — the default inside the herdr TUI (HERDR_ENV), inside a Herdr app/core terminal (HC_TERMINAL_ID, via herdr-app + hc), and inside a Rex terminal (REX_SESSION, via the rex CLI). Pane children share the working tree and skip worktree isolation; background:true always uses the sdk runner.`,
-      "Use /subagent list to list all available agents, /subagent <name> for agent details, /subagent @role for role detail.",
+      "Inside herdr/Rex, an unpinned single dispatch may route to background via classifier — pass runner or background explicitly to force one.",
+      'Worktree-sandboxed agents return a patch block; pass merge: "3way" to auto-apply (conflicts reported, never silently resolved).',
+      'Runner: "sdk" (in-process, default outside multiplexers); "herdr" (visible interactive panes inside HERDR_ENV / HC_TERMINAL_ID / REX_SESSION; shares working tree; background:true always uses sdk).',
+      "Use /subagent list | <name> | @role for agent and role details.",
     ],
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       // Surface env-var timeout warnings collected at module load. The
@@ -2051,7 +2063,10 @@ ${lines.join("\n")}`;
       // The interval lives in shared renderer state, cleared by renderResult.
       const state = context.state as { interval?: ReturnType<typeof setInterval> };
       if (context.executionStarted && !state.interval) {
-        state.interval = setInterval(() => context.invalidate(), 1000);
+        const timer = setInterval(() => context.invalidate(), 1000);
+        timer.unref?.();
+        state.interval = timer;
+        activeRenderIntervals.add(timer);
       }
 
       // Look up threads for this tool call (stable toolCallId).
@@ -2155,6 +2170,7 @@ ${lines.join("\n")}`;
       const state = _context.state as { interval?: ReturnType<typeof setInterval> };
       if (state?.interval) {
         clearInterval(state.interval);
+        activeRenderIntervals.delete(state.interval);
         state.interval = undefined;
       }
 
@@ -2820,11 +2836,6 @@ ${lines.join("\n")}`;
   });
 
   // ---------------------------------------------------------------------------
-  // Module-level viewer state (so /agent can close an active viewer)
-  // ---------------------------------------------------------------------------
-  let activeViewerDone: (() => void) | null = null;
-
-  // ---------------------------------------------------------------------------
   // Picker helpers (shared between /agent handler and Ctrl+P in viewer)
   // ---------------------------------------------------------------------------
 
@@ -3020,208 +3031,6 @@ ${lines.join("\n")}`;
       }
     }, { overlay: true, overlayOptions: { maxHeight: "70%" } }); // Overlay: editor stays visible below
   }
-  // ── /diff + /review ───────────────────────────────────────────────────────
-  // One shared Git scope (lib/review-scope.ts), two consumers: /diff renders
-  // it, /review hands it to the bundled `reviewer` agent as a LEAN SDK child.
-  // Both live here because the reviewer contract, the model pool and the
-  // fallback chain belong to this module — and the kill switch must gate both
-  // halves (a /review with no reviewer to dispatch is a lie).
-  const runGitScopeCommands = {
-    async collect(args: string, ctx: ExtensionContext) {
-      const parsed = parseReviewScope(args);
-      if (!parsed.ok) return { ok: false as const, error: parsed.error };
-      const collected = await collectReviewScope(ctx.cwd, parsed.scope);
-      if (!collected.ok) return { ok: false as const, error: collected.error };
-      return { ok: true as const, scope: collected.scope, requested: parsed.scope };
-    },
-  };
-
-  pi.registerCommand("diff", {
-    description: "Show the working-tree diff (staged, unstaged, untracked) in a scrollable view. Usage: /diff [--base <ref>] [-- <path>]",
-    handler: async (args, ctx) => {
-      // Host-only: an in-process child (a2a dispatch / subagent child) can be
-      // handed "/diff" as task text and pi expands extension commands by
-      // default — running one there would emit into the HOST's stdout.
-      if (isChildSession(ctx.sessionManager)) return;
-      const out = await runGitScopeCommands.collect(args, ctx);
-      if (!out.ok) {
-        // ui.notify is a no-op in print mode — a piped run would exit 0 with an
-        // empty file and no hint that the arguments were wrong.
-        reportHostStatus(ctx, out.error, "error");
-        return;
-      }
-      const { scope } = out;
-      if (ctx.mode === "tui" && ctx.hasUI) {
-        await showDiffView(ctx, scope);
-        return;
-      }
-      // json hosts have no ui.notify and /diff persists no entry (the view IS
-      // its output), so a raw text channel would emit nothing. Persist the
-      // rendered scope as an entry — that ships as an `entry_appended` event.
-      if (ctx.mode === "json") {
-        pi.appendEntry("ceulen-diff", { text: renderScope(scope, { bodies: true }) });
-        return;
-      }
-      emitHostVisible(ctx, renderScope(scope, { bodies: true }));
-    },
-  });
-
-  pi.registerCommand("review", {
-    description: "Review the working-tree diff (staged, unstaged, untracked) with the bundled reviewer agent. Sends the selected code to the reviewer model. Usage: /review [--base <ref>] [-- <path>]",
-    handler: async (args, ctx) => {
-      // TUI renders the persisted `ceulen-review` entry; only off-TUI hosts
-      // need the text channel — emitting in the TUI would render the whole
-      // report a second time as a notification.
-      // Host-only (see /diff): a child must never run a review or spend the
-      // host's reviewer model.
-      if (isChildSession(ctx.sessionManager)) return;
-      const emitReview = (text: string) => {
-        if (needsTextOutput(ctx as never)) emitHostVisible(ctx, text);
-      };
-      const out = await runGitScopeCommands.collect(args, ctx);
-      if (!out.ok) {
-        // ui.notify is a no-op in print mode — a piped run would exit 0 with an
-        // empty file and no hint that the arguments were wrong.
-        reportHostStatus(ctx, out.error, "error");
-        return;
-      }
-      const { scope } = out;
-      if (scope.files.length === 0) {
-        // This path appends no entry, so emitReview's TUI no-op would leave the
-        // user with no feedback at all — a one-line notify is not the
-        // double-render the gate exists for.
-        const view = { scopeLabel: scope.scopeLabel, failure: undefined, report: { summary: "Nothing to review — the working tree has no changes in scope.", findings: [] } };
-        pi.appendEntry("ceulen-review", view);
-        emitReview(renderReviewView(view));
-        return;
-      }
-
-      const reviewer = discoverAgents(ctx.cwd, "both", bundledAgentsDir).agents.find((a) => a.name === "reviewer");
-      if (!reviewer) {
-        const view = { scopeLabel: scope.scopeLabel, failure: "the bundled reviewer agent is not available — reinstall ceulen or check the agents directory." };
-        pi.appendEntry("ceulen-review", view);
-        emitReview(renderReviewView(view));
-        return;
-      }
-
-      // Reviewer model/effort pins + the role fallback chain, exactly as the
-      // subagent tool resolves them (no second resolution path).
-      const rolesCfg = readSubagentRoles(ctx);
-      const chain = resolveAgentModelChain(reviewer, rolesCfg);
-      if (chain.unresolved.length > 0 && chain.candidates.length === 0) {
-        const view = { scopeLabel: scope.scopeLabel, failure: `Unresolved model role(s): ${chain.unresolved.join(", ")} — fix subagent.roles.` };
-        pi.appendEntry("ceulen-review", view);
-        emitReview(renderReviewView(view));
-        return;
-      }
-      const resolved = await resolveModelWithColdStartRetry(ctx, chain.candidates);
-      if (!resolved.model) {
-        const view = {
-          scopeLabel: scope.scopeLabel,
-          failure: `no reviewer model resolved (tried: ${resolved.attempted.join(", ") || "none"}). Configure subagent.roles or a parent model.`,
-        };
-        pi.appendEntry("ceulen-review", view);
-        emitReview(renderReviewView(view));
-        return;
-      }
-
-      const subSettings = readSubagentSettings(ctx);
-      const timeouts = resolveChildTimeouts({
-        agentTimeoutMins: reviewer.timeout,
-        idleTimeoutMins: subSettings.idleTimeoutMins,
-        hardTimeoutMins: subSettings.hardTimeoutMins,
-      });
-      if (timeouts.error) {
-        const view = { scopeLabel: scope.scopeLabel, failure: timeouts.error };
-        pi.appendEntry("ceulen-review", view);
-        emitReview(renderReviewView(view));
-        return;
-      }
-
-      if (ctx.mode === "tui" && ctx.hasUI) ctx.ui.notify(`Reviewing ${scope.files.length} file(s)…`, "info");
-
-      // LEAN child: read-only built-ins only, no inherited extensions. A local
-      // user/project reviewer override can therefore never smuggle in bash or a
-      // mutator — the tool list is fixed here, not from frontmatter.
-      // Rate-limit fallback reuses runWithModelFallback (the subagent tool's
-      // single source of truth), so /review honours the same chain + thinking
-      // resolution and never invents a second resolution path.
-      const result = await runWithModelFallback<SubAgentResult>({
-        candidates: chain.candidates,
-        parentModel: ctx.model,
-        modelRegistry: ctx.modelRegistry,
-        thinkingByCandidate: chain.thinkingByCandidate,
-        defaultThinking: effectiveAgentThinking(reviewer, rolesCfg),
-        runAttempt: (model, thinkingLevel) => runSubAgent({
-          cwd: ctx.cwd,
-          systemPrompt: reviewer.systemPrompt,
-          task: reviewPayload(scope),
-          tools: ["read", "grep", "find", "ls"],
-          model,
-          modelRuntime: (ctx.modelRegistry as any).runtime,
-          authStorage: (ctx.modelRegistry as any).authStorage,
-          modelRegistry: ctx.modelRegistry,
-          signal: ctx.signal,
-          timeoutMs: timeouts.timeoutMs ?? 3 * 60_000,
-          hardTimeoutMs: REVIEW_WALL_MS,
-          agentName: "reviewer",
-          thinkingLevel,
-          loadExtensions: false,
-          projectTrusted: ctx.isProjectTrusted(),
-        }),
-        isRateLimited: (r) => isRetryableModelResult(r),
-        onExhausted: (reason, tried) => ({
-          agent: "reviewer",
-          task: "",
-          exitCode: 1,
-          status: "error" as const,
-          stopReason: "error",
-          messages: [],
-          stderr: "",
-          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
-          errorMessage: `no reviewer model available (${reason}); tried: ${tried.join(" -> ") || "none"}.`,
-        }),
-      });
-
-      const modelName = result.model ?? `${resolved.model.provider}/${resolved.model.id}`;
-      const output = getFinalOutput(result.messages);
-      if (result.status !== "success" || !output.trim()) {
-        const reason = result.errorMessage || result.stderr || (output.trim() ? `child ${result.status}` : "the reviewer returned no output");
-        const view = { scopeLabel: scope.scopeLabel, model: modelName, failure: reason };
-        pi.appendEntry("ceulen-review", view);
-        emitReview(renderReviewView(view));
-        return;
-      }
-
-      let report: ReviewReport;
-      try {
-        report = parseReviewReport(output);
-      } catch (err) {
-        const view = {
-          scopeLabel: scope.scopeLabel,
-          model: modelName,
-          failure: `unusable reviewer response — ${err instanceof Error ? err.message : String(err)}`,
-        };
-        pi.appendEntry("ceulen-review", view);
-        emitReview(renderReviewView(view));
-        return;
-      }
-
-      // Staleness: if the scope moved while the child ran, the verdict covers a
-      // tree that no longer exists. Never report that as a complete clean review.
-      let stale: string | undefined;
-      try {
-        const recollected = await collectReviewScope(ctx.cwd, out.requested);
-        if (!recollected.ok) stale = `the scope could not be re-verified (${recollected.error}) — the report may be stale.`;
-        else if (recollected.scope.fingerprint !== scope.fingerprint) stale = "the working tree changed while the reviewer ran — the report may be stale.";
-      } catch {
-        stale = "the scope could not be re-verified — the report may be stale.";
-      }
-
-      const view = { scopeLabel: scope.scopeLabel, model: modelName, report, stale };
-      pi.appendEntry("ceulen-review", view);
-      emitReview(renderReviewView(view));
-    },
-  });
-
+  registerReviewCommands(pi, { bundledAgentsDir, resolveModelWithColdStartRetry });
 }
+

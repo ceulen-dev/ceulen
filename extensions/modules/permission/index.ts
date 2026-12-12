@@ -19,12 +19,14 @@
  * prompt on the same call. See extensions/lib/plan-bridge.ts.
  */
 
-import { readFileSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import * as nodePath from "node:path";
 import os from "node:os";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { isPlanActive } from "../../lib/plan-bridge.ts";
+import { isPlanActive } from "../../lib/plan-bridge.js";
 import { isChildSession } from "../../lib/child-session.js";
+import { canonicalPathLooseSync } from "../../lib/real-path.js";
+import { agentDirs, atomicWriteJson } from "../../lib/settings-io.js";
 
 /** A rule object: pattern → action. Whole-tool string rules are kept too. */
 type RuleMap = Record<string, string>;
@@ -76,13 +78,40 @@ export function wildcardToRegex(pattern: string): RegExp {
  * so a pattern like `~/projects/**` matches an absolute path like `/home/u/...`.
  * Exported for unit testing.
  */
+/**
+ * Canonicalize the static (pre-wildcard) prefix of an absolute POSIX path
+ * pattern so rules written against logical paths (e.g., `~/projects/**` or
+ * `/tmp/**`) still match symlink-canonicalized subjects on macOS (`/private/tmp`,
+ * `/System/Volumes/Data/home`, or symlinked home subdirectories).
+ */
+function canonicalizeAbsPattern(pat: string): string | null {
+  if (!pat.startsWith("/")) return null;
+  const idx = pat.search(/[*?]/);
+  if (idx === -1) {
+    const canon = canonicalPathLooseSync(pat);
+    return canon !== pat ? canon : null;
+  }
+  const slash = pat.lastIndexOf("/", idx);
+  if (slash <= 0) return null;
+  const prefix = pat.slice(0, slash);
+  const rest = pat.slice(slash);
+  const canonPrefix = canonicalPathLooseSync(prefix);
+  if (canonPrefix === prefix) return null;
+  return canonPrefix === "/" ? rest : canonPrefix + rest;
+}
+
 export function resolveRule(rules: RuleMap, subject: string, home?: string): string | null {
   if (!rules || typeof rules !== "object") return null;
   let action: string | null = null;
   const subj = home ? expandHome(subject, home) : subject;
   for (const [pattern, val] of Object.entries(rules)) {
     const pat = home ? expandHome(pattern, home) : pattern;
-    if (wildcardToRegex(pat).test(subj)) action = val;
+    if (wildcardToRegex(pat).test(subj)) {
+      action = val;
+    } else {
+      const canonPat = canonicalizeAbsPattern(pat);
+      if (canonPat && wildcardToRegex(canonPat).test(subj)) action = val;
+    }
   }
   return action;
 }
@@ -107,11 +136,9 @@ export function expandHome(pattern: string, home?: string): string {
  *  plain objects count; wrong shapes warn and fall through to the next scope.
  *  Exported for unit testing. */
 export function readSettingsKey(cwd: string | undefined, key: string, { project = true } = {}): Record<string, unknown> | undefined {
-  const home = os.homedir();
   const dirs = [
     ...(project ? [nodePath.join(cwd || process.cwd(), ".pi")] : []),
-    process.env.PI_CODING_AGENT_DIR || nodePath.join(home, ".pi", "agent"),
-    nodePath.join(home, ".pi", "agents"),
+    ...agentDirs(),
   ];
   for (const dir of dirs) {
     try {
@@ -132,28 +159,65 @@ export function readSettingsKey(cwd: string | undefined, key: string, { project 
   return undefined;
 }
 
+/** Extract file paths targeted by a V4D apply_patch payload. */
+function extractPatchPaths(patchText: string): string[] {
+  const paths: string[] = [];
+  for (const rawLine of patchText.split(/\r?\n/)) {
+    // V4D headers always start at column 0; never match indented hunk context lines.
+    const m = /^\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(.+)$/.exec(rawLine);
+    if (m?.[1]?.trim()) paths.push(m[1].trim());
+  }
+  return paths;
+}
+
 /**
  * Normalize a tool's "subject" — the string patterns are matched against.
- * bash → the command; read/write/edit/grep/find/ls → the raw path as the
- * model passed it (patterns are written relative, e.g. `src/*.ts`, so we do
- * NOT resolve to absolute here — external_directory handles absolute matching
- * separately).
+ * bash → the command; read/write/edit/grep/find/ls/str_replace_editor → path.
  */
 function toolSubject(toolName: string, input: Record<string, unknown> | undefined): string {
   // F4: a shell start IS a bash command — its rules/promotions key on the
   // command text exactly like bash (output/stdin/kill actions carry no new
   // command and stay subject-less).
   if (toolName === "bash" || (toolName === "shell" && input?.action === "start")) return String(input?.command || "");
-  if (["grep", "find", "ls", "read", "write", "edit"].includes(toolName)) {
+  if (["grep", "find", "ls", "read", "write", "edit", "str_replace_editor"].includes(toolName)) {
     return String(input?.path || "");
+  }
+  if (toolName === "apply_patch") {
+    return extractPatchPaths(String(input?.patch || ""))[0] || "";
   }
   return "";
 }
 
-/** Rule/promotion lookup key. shell start resolves under `bash` (a shell
- *  start is a bash command — permission.bash rules must see it, F4). */
-function ruleKey(toolName: string, input: Record<string, unknown> | undefined): string {
-  return toolName === "shell" && input?.action === "start" ? "bash" : toolName;
+/** Rule/promotion lookup key. shell start resolves under `bash` (F4);
+ *  str_replace_editor falls back to read/write/edit unless explicitly ruled. */
+function ruleKey(toolName: string, input: Record<string, unknown> | undefined, rules?: PermissionRules): string {
+  if (toolName === "shell" && input?.action === "start") return "bash";
+  if (toolName === "str_replace_editor" && (!rules || rules["str_replace_editor"] === undefined)) {
+    const cmd = String(input?.command || "");
+    if (cmd === "view") return "read";
+    if (cmd === "create") return "write";
+    if (cmd === "str_replace" || cmd === "insert") return "edit";
+  }
+  if (toolName === "apply_patch" && (!rules || rules["apply_patch"] === undefined)) {
+    return rules?.edit !== undefined ? "edit" : rules?.write !== undefined ? "write" : "apply_patch";
+  }
+  return toolName;
+}
+
+/** All filesystem paths a tool call touches for external_directory checks. */
+function externalCheckPaths(toolName: string, input: Record<string, unknown> | undefined): string[] {
+  if (PATH_TOOLS.has(toolName)) {
+    const p = String(input?.path || "");
+    return p ? [p] : [];
+  }
+  if (toolName === "apply_patch") {
+    return extractPatchPaths(String(input?.patch || ""));
+  }
+  if (toolName === "shell" && input?.action === "start") {
+    const cwd = String(input?.cwd || "");
+    return cwd ? [cwd] : [];
+  }
+  return [];
 }
 
 /**
@@ -176,8 +240,13 @@ export function normalizedSubjects(
     // Drive-letter input/cwd (C:\… or C:/…) resolves under path.win32 even on
     // a posix host — WSL-boundary rules and cross-platform configs stay sane.
     const P = ppath || (/^[A-Za-z]:[/\\]/.test(s) || /^[A-Za-z]:[/\\]/.test(cwd || "") ? nodePath.win32 : nodePath);
-    const root = P.resolve(cwd || process.cwd());
-    const abs = P.resolve(root, expandHome(s, home));
+    const rootLex = P.resolve(cwd || process.cwd());
+    const absLex = P.resolve(rootLex, expandHome(s, home));
+    // Canonicalize symlinks on the real host filesystem (skip when a test
+    // injects a mock win32 ppath on posix).
+    const useReal = !ppath && P === nodePath;
+    const root = useReal ? canonicalPathLooseSync(rootLex) : rootLex;
+    const abs = useReal ? canonicalPathLooseSync(absLex) : absLex;
     const rel = P.relative(root, abs) || ".";
     return { rel, abs };
   } catch {
@@ -196,8 +265,14 @@ function resolvePathAction(toolRules: RuleMap, rel: string, abs: string, home?: 
     // Absolute = posix `/…` OR win32 drive-letter `C:\…`/`C:/…` (nodePath is
     // platform-correct in production; the drive-letter test covers rules
     // written for a Windows cwd from any host).
-    const subject = pat.startsWith("/") || /^[A-Za-z]:[/\\]/.test(pat) ? abs : rel;
-    if (wildcardToRegex(pat).test(subject)) action = val;
+    const isAbs = pat.startsWith("/") || /^[A-Za-z]:[/\\]/.test(pat);
+    const subject = isAbs ? abs : rel;
+    if (wildcardToRegex(pat).test(subject)) {
+      action = val;
+    } else if (pat.startsWith("/")) {
+      const canonPat = canonicalizeAbsPattern(pat);
+      if (canonPat && wildcardToRegex(canonPat).test(subject)) action = val;
+    }
   }
   return action;
 }
@@ -224,8 +299,11 @@ function resolve(p: string | undefined, cwd: string, ppath: typeof nodePath.posi
 export function isExternal(path: string | undefined, cwd: string | undefined, ppath?: typeof nodePath.posix | typeof nodePath.win32): boolean {
   if (!path || !cwd) return false;
   const P = ppath || (nodePath as unknown as typeof nodePath.posix);
-  const abs = resolve(path, cwd, P);
-  const root = resolve(cwd, "", P);
+  const useReal = !ppath && P === (nodePath as unknown as typeof nodePath.posix);
+  const absLex = resolve(path, cwd, P);
+  const rootLex = resolve(cwd, "", P);
+  const abs = useReal ? canonicalPathLooseSync(absLex) : absLex;
+  const root = useReal ? canonicalPathLooseSync(rootLex) : rootLex;
   if (abs === root) return false;
   const rel = P.relative(root, abs);
   // Canonical containment idiom: `..env` (a legal workspace filename) also
@@ -235,7 +313,7 @@ export function isExternal(path: string | undefined, cwd: string | undefined, pp
 }
 
 // Tools that take a path and can trigger the external_directory boundary.
-const PATH_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls"]);
+const PATH_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls", "str_replace_editor"]);
 
 // Tools to surface in the UI when "ask" fires. Control characters are
 // flattened and long commands/paths clipped so untrusted command text can't
@@ -283,11 +361,9 @@ export function persistAllowlistRule(
     if (/[\x2a\x3f]/.test(String(subject))) {
       return { error: `subject contains wildcard characters (* or ?): ${String(subject)} — add the rule manually` };
     }
-    const home = os.homedir();
     const search = dirs ?? [
       nodePath.join(ctx?.cwd || process.cwd(), ".pi"),
-      process.env.PI_CODING_AGENT_DIR || nodePath.join(home, ".pi", "agent"),
-      nodePath.join(home, ".pi", "agents"),
+      ...agentDirs(),
     ];
     let target = search[0]!;
     for (const dir of search) {
@@ -300,7 +376,6 @@ export function persistAllowlistRule(
         }
       } catch { /* no/invalid settings.json here — keep looking */ }
     }
-    mkdirSync(target, { recursive: true });
     const file = nodePath.join(target, "settings.json");
     let parsed: Record<string, unknown> = {};
     try {
@@ -324,11 +399,8 @@ export function persistAllowlistRule(
     toolRules[String(subject)] = "allow";
     perm[toolName] = toolRules;
     parsed.permission = perm;
-    // Atomic 0600 write: settings.json may hold a2a gateway tokens, so the
-    // tmp file must not downgrade the file to 0644 (F5) — mode applies on create.
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(parsed, null, 2) + "\n", { mode: 0o600 });
-    renameSync(tmp, file);
+    // Atomic 0600 write with PID+random tmp sibling.
+    atomicWriteJson(file, parsed, 0o600);
     return { file };
   } catch (e) {
     return { error: String((e as Error)?.message || e) };
@@ -421,17 +493,19 @@ export default function permissionModule(pi: ExtensionAPI): void {
     // ── Rule resolution ────────────────────────────────────────────────
     // external_directory is a deny-only boundary gate: a path outside cwd is
     // blocked only if the matched external rule is "deny". Allow/null lets the
-    // path through to normal tool rules (OpenCode semantics: a directory allowed
-    // here inherits workspace defaults, it is not blanket-trusted).
-    if (PATH_TOOLS.has(toolName) && rules.external_directory && typeof rules.external_directory === "object") {
-      // Expand ~ BEFORE the boundary check: on the raw path, `~/ext/file`
-      // resolves relative to cwd (e.g. /proj/~/ext/file) → classified internal
-      // → the deny gate never fired, while the path tool expands ~ to an
-      // external file. resolveRule already expanded; the gate must too.
-      // Empty home → expandHome is identity → behavior unchanged.
-      const subj = expandHome(String(inp?.path || ""), home);
-      if (isExternal(subj, ctx.cwd, (ctx as PathCtx).ppath) && resolveRule(rules.external_directory, subj, home) === "deny") {
-        return { block: true, reason: "denied by permission rule (external_directory)" };
+    // path through to normal tool rules. Covers PATH_TOOLS, apply_patch target
+    // paths, and shell start cwd.
+    const extPaths = externalCheckPaths(toolName, inp);
+    if (extPaths.length > 0 && rules.external_directory && typeof rules.external_directory === "object") {
+      for (const rawPath of extPaths) {
+        const subj = expandHome(rawPath, home);
+        const realSubj = !(ctx as PathCtx).ppath ? canonicalPathLooseSync(nodePath.resolve(ctx.cwd || process.cwd(), subj)) : subj;
+        if (
+          isExternal(subj, ctx.cwd, (ctx as PathCtx).ppath) &&
+          resolveRule(rules.external_directory, realSubj, home) === "deny"
+        ) {
+          return { block: true, reason: "denied by permission rule (external_directory)" };
+        }
       }
     }
 
@@ -439,14 +513,24 @@ export default function permissionModule(pi: ExtensionAPI): void {
     let matchedRule = "(default)";
 
     // 1. tool-specific rules (expand ~ for path patterns so rules can reference $HOME)
-    const ruleSection = ruleKey(toolName, inp);
+    const ruleSection = ruleKey(toolName, inp, rules);
     if (rules[ruleSection] !== undefined) {
       const toolRules = rules[ruleSection];
       if (typeof toolRules === "string") {
         action = toolRules;
         matchedRule = toolName + " (whole)";
       } else {
-        if (PATH_TOOLS.has(toolName)) {
+        if (toolName === "apply_patch") {
+          // Evaluate every file targeted by the patch; deny beats ask beats allow.
+          const patchPaths = extractPatchPaths(String(inp?.patch || ""));
+          for (const pp of patchPaths) {
+            const { rel, abs } = normalizedSubjects(pp, ctx.cwd, home, (ctx as PathCtx).ppath);
+            const a = resolvePathAction(toolRules, rel, abs, home);
+            if (a === "deny") { action = "deny"; break; }
+            if (a === "ask" && action !== "deny") action = "ask";
+            else if (a === "allow" && action === null) action = "allow";
+          }
+        } else if (PATH_TOOLS.has(toolName)) {
           const { rel, abs } = normalizedSubjects(String(inp?.path || ""), ctx.cwd, home, (ctx as PathCtx).ppath);
           action = resolvePathAction(toolRules, rel, abs, home);
         } else {
@@ -474,13 +558,32 @@ export default function permissionModule(pi: ExtensionAPI): void {
       return { block: true, reason: `denied by permission rule (${matchedRule})` };
     }
 
+    // Plan mode owns interactive confirmation prompts while active — defer
+    // "ask" rules to avoid double prompting, while keeping explicit "deny" and
+    // "external_directory" blocks enforced above.
+    if (isPlanActive()) return undefined;
+
     // Session promotions key on the NORMALIZED RELATIVE subject for path
     // tools (what "Add to permanent allowlist" wrote for a relative rule) —
     // win32 cwd tests drive path.win32 via the ctx shim.
-    const sessionSubject = PATH_TOOLS.has(toolName)
-      ? normalizedSubjects(String(inp?.path || ""), ctx.cwd, home, (ctx as PathCtx).ppath).rel
-      : toolSubject(toolName, inp);
-    if (sessionAllowed(ruleSection, sessionSubject)) return undefined;
+    // For multi-file apply_patch, require EVERY targeted file to be session-
+    // allowed and omit persistent/session promotion options (Allow once / Deny
+    // only) so promoting file 0 can never silently approve other files.
+    let sessionSubject: string;
+    if (toolName === "apply_patch") {
+      const patchRels = extractPatchPaths(String(inp?.patch || "")).map(
+        (pp) => normalizedSubjects(pp, ctx.cwd, home, (ctx as PathCtx).ppath).rel,
+      );
+      if (patchRels.length > 0 && patchRels.every((r) => sessionAllowed(ruleSection, r))) {
+        return undefined;
+      }
+      sessionSubject = patchRels.length === 1 ? patchRels[0] : "";
+    } else {
+      sessionSubject = PATH_TOOLS.has(toolName)
+        ? normalizedSubjects(String(inp?.path || ""), ctx.cwd, home, (ctx as PathCtx).ppath).rel
+        : toolSubject(toolName, inp);
+      if (sessionAllowed(ruleSection, sessionSubject)) return undefined;
+    }
 
     // ── "ask" ───────────────────────────────────────────────────────
     if (yolo || auto) return undefined; // auto-approve (--yolo or --auto)
@@ -511,11 +614,8 @@ export default function permissionModule(pi: ExtensionAPI): void {
         // repo-controlled file.
         const trusted = ctx?.isProjectTrusted?.() === true;
         const written = trusted
-          ? persistAllowlistRule(toolName, subject, ctx)
-          : persistAllowlistRule(toolName, subject, ctx, [
-              process.env.PI_CODING_AGENT_DIR || nodePath.join(os.homedir(), ".pi", "agent"),
-              nodePath.join(os.homedir(), ".pi", "agents"),
-            ]);
+          ? persistAllowlistRule(ruleSection, subject, ctx)
+          : persistAllowlistRule(ruleSection, subject, ctx, agentDirs());
         if (written.error) {
           return { block: true, reason: `could not persist allowlist rule: ${written.error}` };
         }
@@ -536,10 +636,6 @@ export default function permissionModule(pi: ExtensionAPI): void {
   }
 
   pi.on("tool_call", async (event, ctx) => {
-    // Plan mode owns tool gating while it is active (its confirm tiers cover
-    // the same calls) — a second prompt would be double prompting.
-    if (isPlanActive()) return undefined;
-
     // Settings.json first (production), then the legacy getSetting stub (tests).
     // Project scope is trust-gated: settings.json in an untrusted checkout must
     // not shadow the user's global rules.
@@ -553,20 +649,21 @@ export default function permissionModule(pi: ExtensionAPI): void {
 
     // ── Doom-loop guard ────────────────────────────────────────────────
     // Block the Nth identical consecutive call. Cheap insurance vs model loops.
-    // Only allowed/ask outcomes count toward the ring: repeated DENIED calls
-    // must keep reporting the real deny reason, not a doom-loop mask.
+    // Skipped while plan mode is active so deferred calls don't consume the ring.
     const { toolName } = event;
     const sig = JSON.stringify({ toolName, input: event.input });
-    const lastN = recent.slice(-(DOOM_THRESHOLD - 1));
-    if (lastN.length === DOOM_THRESHOLD - 1 && lastN.every((s) => s === sig)) {
-      try {
-        ctx.ui.notify(`Doom-loop blocked: \`${toolName}\` repeated ${DOOM_THRESHOLD}×`, "warning");
-      } catch { /* best-effort */ }
-      return { block: true, reason: `doom-loop: ${toolName} repeated ${DOOM_THRESHOLD} times` };
+    if (!isPlanActive()) {
+      const lastN = recent.slice(-(DOOM_THRESHOLD - 1));
+      if (lastN.length === DOOM_THRESHOLD - 1 && lastN.every((s) => s === sig)) {
+        try {
+          ctx.ui.notify(`Doom-loop blocked: \`${toolName}\` repeated ${DOOM_THRESHOLD}×`, "warning");
+        } catch { /* best-effort */ }
+        return { block: true, reason: `doom-loop: ${toolName} repeated ${DOOM_THRESHOLD} times` };
+      }
     }
 
     const result = await resolveCall(rules, event, ctx);
-    if (!result?.block) {
+    if (!result?.block && !isPlanActive()) {
       recent.push(sig);
       if (recent.length > DOOM_THRESHOLD) recent.shift();
     }

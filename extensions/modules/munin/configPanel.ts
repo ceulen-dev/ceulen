@@ -7,7 +7,8 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { row, type PanelGroup } from "../../lib/panel.js";
-import { isProjectTrusted, type ModuleConfig } from "../../lib/registry.js";
+import type { ModuleConfig } from "../../lib/registry.js";
+import { isProjectTrusted } from "../../lib/settings-io.js";
 import {
   DEFAULT_MUNIN_BASE_URL,
   getMuninConfig,
@@ -15,6 +16,7 @@ import {
   writeMuninSection,
 } from "./lib/helpers.js";
 import { writeSecretEnvs } from "../../lib/env.js";
+import { notifyMuninConfigSaved } from "./index.js";
 
 export interface MuninSettings {
   project: string;
@@ -105,6 +107,7 @@ export function muninConfig(): ModuleConfig {
         },
         target,
       );
+      notifyMuninConfigSaved(ctx);
       const notes: string[] = [`Munin config saved to ${target}.${apiKeyNote}`];
       if (!trusted) {
         notes.push("This project is NOT trusted — pi ignores .pi/settings.json until you trust this repo.");

@@ -217,3 +217,28 @@ describe("plan shell gate - fixture ammo discipline", () => {
     assert.deepEqual(bad.map(({ n }) => n), [], "home-pointing rm fixtures found - retarget to /tmp/sg-fixture");
   });
 });
+
+describe("plan shell gate - security bypass regressions", () => {
+  it("detects chained redirects after discard redirects as write", () => {
+    assert.equal(classifyCommand("echo hi 2>&1>/tmp/out"), "write");
+    assert.equal(classifyCommand("echo hi >/dev/null>/tmp/out"), "write");
+    assert.equal(classifyCommand("echo hi 2>&1 >/tmp/out"), "write");
+  });
+
+  it("demotes arbitrary git -c config injections out of read and keeps mutating git -c write", () => {
+    assert.equal(classifyCommand("git -c core.fsmonitor=evil status"), "write");
+    assert.equal(classifyCommand("git -c core.pager=evil log"), "write");
+    assert.equal(classifyCommand("git -c alias.s=!evil s"), "write");
+    assert.equal(classifyCommand("git commit -c HEAD"), "write");
+    assert.equal(classifyCommand("git -c a=b push --force"), "write");
+    assert.equal(classifyCommand("git -c a=b reset --hard"), "write");
+    assert.equal(classifyCommand("git -c color.ui=never status"), "read");
+  });
+
+  it("demotes exec-capable flags on fd, rg, and tar", () => {
+    assert.equal(classifyCommand("fd -x rm {}"), "confirm");
+    assert.equal(classifyCommand("fd --exec-batch sh"), "confirm");
+    assert.equal(classifyCommand("rg --pre ./evil pattern"), "confirm");
+    assert.equal(classifyCommand("tar --checkpoint-action=exec=sh -tf a.tar"), "confirm");
+  });
+});

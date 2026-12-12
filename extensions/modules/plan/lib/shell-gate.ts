@@ -113,13 +113,19 @@ export function splitShellSegments(cmd: string): string[] {
 
 // Read-only git subcommands auto-allowed in plan mode. Anything not matched here
 // falls through to "write" (hard-blocked) — the conservative default.
-const GIT_PREFIX = "^git\\s+(?:-C\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+|-c\\s+\\S+=(?:\"[^\"]*\"|\\S+)\\s+|--no-pager\\s+)*";
-const GIT_READ_ONLY = new RegExp(`${GIT_PREFIX}(?:status|rev-parse|diff|show|log|ls-files|ls-tree|ls-remote|cat-file|rev-list|shortlog|describe|for-each-ref|show-ref|symbolic-ref|name-rev|blame|annotate)\\b`, "i");
-const GIT_BRANCH_READ_ONLY = new RegExp(`${GIT_PREFIX}branch\\s+(?:-[va]+|--(?:list|all|remote|merged|no-merged|contains|show-current))\\b`, "i");
-const GIT_TAG_READ_ONLY = new RegExp(`${GIT_PREFIX}tag\\s+(?:--list\\b|-\\w*l\\b)`, "i");
-const GIT_REMOTE_READ_ONLY = new RegExp(`${GIT_PREFIX}remote(?:\\s+(?:-[va]+|show\\b|get-url\\b)[^\\n]*)?$`, "i");
-const GIT_CONFIG_READ_ONLY = new RegExp(`${GIT_PREFIX}config\\s+(?:--(?:get|get-regexp|get-all|list)|-l)\\b`, "i");
-const GIT_REFLOG_READ_ONLY = new RegExp(`${GIT_PREFIX}reflog(?:\\s+show\\b.*)?$`, "i");
+// Arbitrary `-c key=val` can execute commands (core.fsmonitor, core.pager,
+// core.sshCommand, credential.helper, alias.*=!) so `-c` is NOT auto-allowed
+// as read; only safe display/quoting overrides stay on the read path.
+const GIT_SAFE_C = "-c\\s+(?:color\\.(?:ui|diff|status|branch)|core\\.quotepath|i18n\\.logOutputEncoding)=(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+";
+const GIT_PREFIX = `^git\\s+(?:-C\\s+(?:"[^"]*"|'[^']*'|\\S+)\\s+|${GIT_SAFE_C}|--no-pager\\s+)*`;
+// Note: NO `i` flag on GIT_*_READ_ONLY — git flags are case-sensitive (`-C` dir
+// vs `-c` config); `/i` let `-C` match `-c core.fsmonitor=...`!
+const GIT_READ_ONLY = new RegExp(`${GIT_PREFIX}(?:status|rev-parse|diff|show|log|ls-files|ls-tree|ls-remote|cat-file|rev-list|shortlog|describe|for-each-ref|show-ref|symbolic-ref|name-rev|blame|annotate)\\b`);
+const GIT_BRANCH_READ_ONLY = new RegExp(`${GIT_PREFIX}branch\\s+(?:-[va]+|--(?:list|all|remote|merged|no-merged|contains|show-current))\\b`);
+const GIT_TAG_READ_ONLY = new RegExp(`${GIT_PREFIX}tag\\s+(?:--list\\b|-\\w*l\\b)`);
+const GIT_REMOTE_READ_ONLY = new RegExp(`${GIT_PREFIX}remote(?:\\s+(?:-[va]+|show\\b|get-url\\b)[^\\n]*)?$`);
+const GIT_CONFIG_READ_ONLY = new RegExp(`${GIT_PREFIX}config\\s+(?:--(?:get|get-regexp|get-all|list)|-l)\\b`);
+const GIT_REFLOG_READ_ONLY = new RegExp(`${GIT_PREFIX}reflog(?:\\s+show\\b.*)?$`);
 const GIT_EXTERNAL_DRIVER = /(?:\s--(?!no-)(?:ext-diff|textconv)\b)|(?:\s-c\s+["']?diff\.)/i;
 
 // Patch-rendering subcommands run configured diff drivers (textconv is
@@ -136,7 +142,7 @@ export async function probeDiffDrivers(cwd: string): Promise<void> {
   repoHasDiffDriver = false;
   try {
     const stdout = await new Promise<string>((resolve, reject) => {
-      execFile("git", ["config", "--get-regexp", "\\.(textconv|driver)$"], { cwd }, (err, out) => (err ? reject(err) : resolve(String(out))));
+      execFile("git", ["config", "--get-regexp", "\\.(textconv|driver)$"], { cwd, timeout: 5_000 }, (err, out) => (err ? reject(err) : resolve(String(out))));
     });
     repoHasDiffDriver = stdout.trim().length > 0;
   } catch { /* no driver configured (exit 1) or git unavailable */ }
@@ -161,7 +167,10 @@ function classifyGitSegment(inspection: string, gitEnvArmed: boolean): CommandDi
   if (!GIT_DRIVERS_DISABLED.test(inspection) && repoHasDiffDriver && GIT_PATCH_SUBCOMMANDS.test(inspection)) {
     return "confirm";
   }
-  return isGitReadOnly(inspection) ? "read" : "write";
+  if (isGitReadOnly(inspection)) return "read";
+  // Any non-read-only git command (including mutating subcommands or arbitrary
+  // `-c <unsafe-key>=...` config injections) falls through to hard-blocked write.
+  return "write";
 }
 
 // Env-assignment prefixes (`S=<file>; jq …`, `FOO=a BAR=b cmd`) set shell/env
@@ -288,13 +297,21 @@ export function classifySegment(seg: string): CommandDisposition {
   // tar: list (-t) and stdout-extract (-x…O) only read. Bare -x extracts to
   // the filesystem → confirm; writers (-c) → confirm.
   if (/^tar\b/i.test(inspection)) {
-    if (/--to-command\b/i.test(inspection) || /--use-compress-program\b/i.test(inspection) || /(?:^|\s)-\S*I/i.test(inspection)) return "confirm";
+    if (
+      /--to-command\b/i.test(inspection) ||
+      /--use-compress-program\b/i.test(inspection) ||
+      /--checkpoint-action\b/i.test(inspection) ||
+      /(?:^|\s)-\S*I/i.test(inspection)
+    ) return "confirm";
     const letters = inspection.match(/^tar\s+(?:--\S+\s+)*-?([a-zA-Z]+)/i)?.[1]?.toLowerCase() ?? "";
     const toStdout = /(?:^|\s)-(?:o\b|--to-stdout\b)/i.test(inspection);
     if (letters.includes("t") || /--list\b/i.test(inspection) || (letters.includes("x") && (letters.includes("o") || toStdout))) return "read";
     return "confirm";
   }
   if (/^find\b/i.test(inspection) && /-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b/i.test(inspection)) return "write";
+  // fd -x/-X/--exec/--exec-batch and rg --pre execute arbitrary commands.
+  if (/^fd\b/i.test(inspection) && /(?:^|\s)(?:-[a-zA-Z]*[xX](?:\s|$)|--exec(?:-batch)?(?:=|\s|$))/.test(inspection)) return "confirm";
+  if (/^rg\b/i.test(inspection) && /(?:^|\s)--pre(?:=|\s|$)/i.test(inspection)) return "confirm";
   // Catch sort -o in any short-option form: standalone -o, combined -no/-on, and --output=.
   if (/^sort\b/i.test(inspection) && (/(?:^|\s)-[a-zA-Z]*o[a-zA-Z]*(?:\s|=|$)/i.test(inspection) || /--output(?:=|\s)/i.test(inspection))) return "write";
   // awk is a Turing-complete interpreter (system(), | getline, print>redirect) — never auto-allow.
@@ -381,8 +398,11 @@ export function classifyCommand(cmd: string): CommandDisposition {
       const rest = c.slice(i + run.length);
       if (ch === ">") {
         // Writers: `>`/`>>` to a file. Read-safe: n>/dev/null, 2>&1, 2>&-.
-        if (/^\s*\/dev\/null(?![\w.\/-])/.test(rest) || /^\s*&[\d-]/.test(rest)) {
-          i += run.length + (rest.match(/^\s*\S+/)?.[0].length ?? 0);
+        // Match ONLY the discard token itself (never `\S+`, which would swallow
+        // a chained redirect like `2>&1>/tmp/out` or `>/dev/null>/tmp/out`).
+        const discardMatch = rest.match(/^\s*(?:\/dev\/null(?![\w.\/-])|&[\d-])/);
+        if (discardMatch) {
+          i += run.length + discardMatch[0].length - 1;
           continue;
         }
         return "write";

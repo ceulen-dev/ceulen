@@ -5,13 +5,13 @@
 // Resolution order for default mode:
 //   1. PI_UX_DEFAULT_MODE environment variable
 //   2. Config file defaultMode field (XDG_CONFIG_HOME/pi-ux/config.json)
-//   3. 'strict'
+//   3. 'off' (opt-in via /ux lite|strict or /config so non-UI repos pay zero prompt cost)
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-export const DEFAULT_MODE = "strict";
+export const DEFAULT_MODE = "off";
 export const RUNTIME_MODES = ["off", "lite", "strict"] as const;
 
 export type UxMode = (typeof RUNTIME_MODES)[number];

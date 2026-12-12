@@ -111,6 +111,12 @@ describe("prompts", () => {
     assert.ok(activePrompt(s).includes("&quot;"));
   });
 
+  it("activePrompt stays byte-identical across turns and token updates (prefix-cache safe)", () => {
+    const t0 = fresh({ tokenBudget: 50_000, tokensUsed: 0, turns: 0, maxTurns: 10 });
+    const t5 = fresh({ tokenBudget: 50_000, tokensUsed: 23_456, turns: 5, maxTurns: 10 });
+    assert.equal(activePrompt(t0), activePrompt(t5));
+  });
+
   it("continuation prompt carries the audit ladder and the no-narration rule", () => {
     const p = continuationPrompt(fresh({ tokenBudget: 9000, tokensUsed: 3000 }));
     for (const frag of [

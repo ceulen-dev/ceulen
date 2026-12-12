@@ -9,7 +9,8 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isProjectTrusted, type ModuleConfig } from "../../lib/registry.js";
+import type { ModuleConfig } from "../../lib/registry.js";
+import { isProjectTrusted } from "../../lib/settings-io.js";
 import { row, type PanelGroup } from "../../lib/panel.js";
 import { DEFAULT_BASE_URL, KNOWN_BASE_URLS } from "./lib/anthropic.js";
 import { DEFAULT_MIN_INTERVAL_MS } from "./lib/throttle.js";

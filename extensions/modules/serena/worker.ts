@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadDotenvValues } from "./lib/env";
-import { isProjectTrusted } from "../../lib/registry.js";
+import { isProjectTrusted } from "../../lib/settings-io.js";
 
 export type SerenaWorkerResponse = {
   id: string | null;
@@ -642,7 +642,7 @@ if __name__ == "__main__":
 
 function runSync(command: string, args: string[]): string | undefined {
   try {
-    const result = spawnSync(command, args, { encoding: "utf8" });
+    const result = spawnSync(command, args, { encoding: "utf8", timeout: 5_000 });
     if (result.status === 0) return String(result.stdout).trim().replace(/\u001b\[[0-9;]*m/g, "");
   } catch {
     // ignore discovery failures
@@ -730,7 +730,16 @@ export class SerenaWorkerClient {
     } catch {
       // ignore
     } finally {
-      proc.kill();
+      proc.kill("SIGTERM");
+      // Escalate to SIGKILL if the Python/LSP worker ignores SIGTERM.
+      const killTimer = setTimeout(() => {
+        try {
+          if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        } catch {
+          /* already exited */
+        }
+      }, 1_500);
+      killTimer.unref?.();
       if (this.process === proc) {
         this.process = undefined;
         this.processing = false;

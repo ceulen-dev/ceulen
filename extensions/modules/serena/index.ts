@@ -492,7 +492,7 @@ export default function serenaToolsExtension(pi: ExtensionAPI) {
     description: "Check whether onboarding memories exist.",
     parameters: emptyToolSchema,
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      return callSerena(ctx, "check_onboarding_performed", params);
+      return callWorkerAction(ctx, "check_onboarding_performed", params);
     },
   });
 

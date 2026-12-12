@@ -12,9 +12,9 @@
  * and router's read-modify-write section writer (router/lib/config.ts).
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { agentDirs } from "../../../lib/registry.js";
+import { agentDirs, atomicWriteJson } from "../../../lib/settings-io.js";
 import { DEFAULT_BASE_URL } from "./anthropic.js";
 import { DEFAULT_MIN_INTERVAL_MS } from "./throttle.js";
 
@@ -111,10 +111,7 @@ export function writeZaiSection(
     else zai[key] = value;
   }
   settings.zai = zai;
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  atomicWriteJson(file, settings, 0o600);
 }
 
 // ── env parsing (strict: an unparseable value falls through to the next layer) ──

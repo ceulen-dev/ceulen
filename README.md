@@ -41,7 +41,7 @@ If the router serves System One decision models (yardmaster's `GET /v1/systemone
 
 ### classifier — decision models (Jev) for typed answers
 
-The `classify` tool asks a System One decision model typed questions (yes-probability, multiple choice with confidence, scored position) and gets calibrated answers instead of prose — useful for routing, verification, and gating decisions inside scripts and codemode.
+The `classify` tool (deferred — load via `tool_search`) asks a System One decision model typed questions (yes-probability, multiple choice with confidence, scored position) and gets calibrated answers instead of prose — useful for routing, verification, and gating decisions inside scripts and codemode.
 
 It also audits bash commands (reversible? serves the task?) to `~/.pi/agent/classifier.log`. This is **observation only** — it never blocks or approves anything.
 
@@ -67,17 +67,17 @@ Pick the input editor's look from `/config` → Appearance → Composer Shape: S
 
 ### munin — long-term memory
 
-`munin_search` / `munin_get` / `munin_store` / `munin_list` / `munin_recent` / `munin_share` / `munin_delete` / `munin_capabilities`, plus a memory protocol that teaches the agent when to search and what's worth storing. `/munin-status` shows where each config field comes from (never the key itself).
+`munin_search` / `munin_get` / `munin_store` (active when configured) plus `munin_list` / `munin_recent` / `munin_share` / `munin_delete` / `munin_capabilities` (deferred), along with a memory protocol that teaches the agent when to search and what's worth storing. `/munin-status` shows where each config field comes from (never the key itself).
 
 - Config: `/config` → Memory — **project-level** (`<repo>/.pi/settings.json`; add it to `.gitignore`). Read only when the project is trusted; `MUNIN_*` env vars override.
 
 ### ponytail — lazy-senior-dev mode
 
-`/ponytail off|lite|full|ultra` switches an over-engineering discipline: simplest solution that works, stdlib first, no speculative abstraction. Also ships `/ponytail-review`, `/ponytail-audit`, `/ponytail-debt`, `/ponytail-gain` skills. Deactivate with `stop ponytail`.
+`/ponytail off|lite|full|ultra` switches an over-engineering discipline: simplest solution that works, stdlib first, no speculative abstraction. Ships the `ponytail`, `ponytail-help`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, and `ponytail-gain` skills. Deactivate with `stop ponytail`.
 
 ### subagent — delegate work, safely
 
-One `subagent` tool fans work out to specialized agents — `scout` (recon), `tester`, `worker`, `planner`, `reviewer` — in three modes: single, parallel (up to 8 tasks), or chained pipelines. Background tasks report liveness (`operation:"status"/"wait"/"cancel"`); when Pi runs inside herdr, tasks can delegate to visible interactive panes instead. Model tier and thinking effort are routed per task by the classifier module; `/subagent` manages roles, `/agent` inspects threads.
+One `subagent` tool fans work out to specialized agents — `scout` (recon), `tester`, `worker`, `planner`, `reviewer` — in three modes: single, parallel (up to 8 tasks), or chained pipelines. Background tasks report liveness (`operation:"status"/"wait"/"cancel"`); when Pi runs inside herdr or rex, tasks can delegate to visible interactive panes (monitored via the `herdr` tool, active only inside multiplexers). Model tier and thinking effort are routed per task by the classifier module; `/subagent` manages roles, `/agent` inspects threads.
 
 Two commands share ONE Git scope (`/diff [--base <ref>] [-- <path>]`):
 
@@ -99,13 +99,13 @@ Config: `/config` → Tasks → Subagents (model pools, routing, timeouts).
 
 ### repair — tool-call hardening
 
-Wraps the built-in read/write/edit/grep/find/ls/bash once each: schema argument repair, edit-mismatch trim-tolerant retry with `apply_patch` escalation, destructive-bash + guessed-path guards, and read path suffixes — `file.ts:50`, `:50-200`, `:50+150`, `:-60` (tail), comma-joined ranges, `:raw`, and `:conflicts` (list merge-conflict blocks). Registers `apply_patch` (Codex-style V4D diffs) and `str_replace_editor` as standalone tools. Config: `/config` → Tools → Repair.
+Wraps the built-in read/write/edit/grep/find/ls/bash once each: schema argument repair, edit-mismatch trim-tolerant retry with `apply_patch` escalation, destructive-bash + guessed-path guards, and read path suffixes — `file.ts:50`, `:50-200`, `:50+150`, `:-60` (tail), comma-joined ranges, `:raw`, and `:conflicts` (list merge-conflict blocks). Registers `apply_patch` (Codex-style V4D diffs) and `str_replace_editor` (deferred) as standalone tools. `/repair` reports live status; config in `/config` → Tools → Repair.
 
 `/rewind` (opt-in: **Rewind journal**, off by default) restores ONE file from this session's `write` / `edit` / single-file `apply_patch` history. It journals the newest 20 eligible mutations **in memory only** — a resumed session has no restore history. Every restore re-validates from scratch (same session + worktree, unchanged `HEAD` and index entry, still a regular non-symlinked file whose bytes still match what the edit left behind) and refuses with **zero changes** on any drift, pointing you at `/diff`. It never stages, resets, or creates directories; it never journals `.git`, gitignored, credential-like, symlinked, hard-linked, binary or oversized paths. Bash, Serena, `str_replace_editor`, multi-file patches, deletes and renames stay Git's job. Conversations are `/tree`; this is file-only.
 
 ### steering — model-family guidance
 
-Provider-agnostic deepseek/glm family detection with first-tool hints, reasoning stripping, error categorization + recovery hints, and the ds-anchor two-phase bootstrap for DeepSeek minimal mode. `/steering` shows status.
+Provider-agnostic deepseek/glm family detection with first-tool hints, reasoning stripping, error categorization + recovery hints, and the ds-anchor two-phase bootstrap for DeepSeek minimal mode. `/steering` shows status; config in `/config` → Model → Steering.
 
 ### zai — Z.AI provider (GLM)
 
@@ -113,22 +113,29 @@ Registers a `zai-anthropic` provider serving GLM through Z.ai's Anthropic endpoi
 
 ### ux — anti-slop UI discipline
 
-`/ux off|lite|strict` injects a UI design method (tokens only, full interaction states, no AI-slop tells) for any UI work; `strict` blocks handoff until the deterministic `ux_audit` tool passes (APCA contrast, token, and state gates — no model needed). Ships the `ux-*` skills. Deactivate with `stop ux`.
+`/ux off|lite|strict` (default `off` — opt-in via `/ux` or `/config` → Appearance → UX discipline) injects a UI design method (tokens only, full interaction states, no AI-slop tells) for UI work; `strict` blocks handoff until the deterministic `ux_audit` tool passes (APCA contrast, token, and state gates — no model needed). Ships the `ux-design`, `ux-capture`, `ux-presets`, and `ux-routing` skills. Deactivate with `stop ux`.
 
 ### plan — read-only plan mode
 
-`/plan` (or `--plan`, `ctrl+alt+p`) switches a read-only planning mode: research tools and read-only bash run untouched, file mutators hard-block, unknown commands ask first. The agent produces a reviewable plan via `write_plan` and can resolve ambiguities with `ask_user_question`; `/plan-approve current|new` executes it in this session or a fresh one. Plans land in `.pi/plans/` by default — **Save plans** in `/config` → Tasks → Plan mode decides which ones hit disk (`all` drafts, `approved` only finalized ones, `none` conversation-only). Plan-only model/thinking and `/plan-auto` autonomous approval are config rows too.
+`/plan` (or `--plan`, `ctrl+alt+p`) switches a read-only planning mode: research tools and read-only bash run untouched, file mutators hard-block, unknown commands ask first. The agent produces a reviewable plan via `write_plan` (active only while in plan mode) and can resolve ambiguities with `ask_user_question`; `/plan-approve current|new` executes it in this session or a fresh one. Commands: `/plan`, `/plan-approve`, `/plan-auto`, `/plan-model`, `/plan-thinking`. Plans land in `.pi/plans/` by default — **Save plans** in `/config` → Tasks → Plan mode decides which ones hit disk (`all` drafts, `approved` only finalized ones, `none` conversation-only).
+
+### goal — autonomous goal loop
+
+`/goal <objective>` starts a persistent multi-turn loop with configurable max-turn and token budgets, stalled-progress detection, and a live `goal` tool (active only while a goal is running) for recording milestones, checkpoints, and completion criteria. `/goal status|stop|pause|resume` controls the active goal; config in `/config` → Tasks → Goal.
 
 ### web — unified web tools
 
-`web_search` (adaptive SearXNG → Brave → Firecrawl), `web_extract`, `web_map`, `web_crawl`, `web_screenshot`, `web_pdf`, `web_interact` (real headless-Chrome click/type/evaluate for verifying UI behaviour), `web_research` (Gemini web + Deep Research), `web_image`, `web_chat`, `web_status`. Backend-routing guidance is injected only while a web tool is active.
+Direct tools: `web_search` (adaptive SearXNG → Brave → Firecrawl) and `web_extract`. Deferred tools (loaded on demand via `tool_search`): `web_map`, `web_crawl`, `web_screenshot`, `web_pdf`, `web_a11y` (rendered-page axe-core accessibility audit in local headless Chrome), `web_interact` (real headless-Chrome click/type/evaluate for verifying UI behaviour), `web_research` (Gemini web + Deep Research), `web_image`, `web_chat`, `read_pdf`, `web_status`. Backend-routing guidance is injected only while a web tool is active.
 
-- Config: `/config` → Tools → **Web** — 16 provider rows (endpoints, keys, timeouts, Gemini cookie, image/chat providers). Written to the global `web` settings section and read per tool call, so saves apply without `/reload`; `BRAVE_API_KEY`, `SEARXNG_BASE_URL`, `FIRECRAWL_*`, `CRAWL4AI_*`, `GEMINI_WEB_*`, `ZAI_API_KEY`, `WEB_IMAGE_*`, `WEB_CHAT_*` env vars still win. Secrets are masked. Cold tools load on demand via `tool_search`.
-- Static extraction uses vendored readability/turndown (no extra install); `jsdom` and `gemini-reverse` are the module's only runtime dependencies.
+- Config: `/config` → Tools → **Web** — endpoints, keys, timeouts, Gemini cookie, image/chat providers. Non-secret config writes to the global `web` settings section; secrets persist to `~/.pi/agent/.env.local` (`0600`). `BRAVE_API_KEY`, `SEARXNG_BASE_URL`, `FIRECRAWL_*`, `CRAWL4AI_*`, `GEMINI_WEB_*`, `ZAI_API_KEY`, `WEB_IMAGE_*`, `WEB_CHAT_*` env vars win at read time.
+- Static extraction uses vendored readability/turndown (no extra install); `jsdom` and `gemini-reverse` are the module's runtime dependencies.
 
 ### a2a — Agent2Agent protocol
 
-Talk to remote agents (Hermes, ADK, LangChain, CrewAI, any A2A peer): 7 outbound tools (`a2a_call` with async dispatch, `a2a_status`, `a2a_discover`, `a2a_list`, `a2a_history`, `a2a_orchestrate` fan-out, `a2a_peers`) and an opt-in inbound server that serves isolated child sessions. Discovery spans a local registry, mDNS, and a2a-switchboard gateways. `/a2a-help` for everything; config in `/config` → Tasks → A2A.
+Talk to remote agents (Hermes, ADK, LangChain, CrewAI, any A2A peer): 7 outbound tools (`a2a_call` with async dispatch, `a2a_status`, `a2a_discover`, `a2a_list`, `a2a_history`, `a2a_orchestrate` fan-out, `a2a_peers`) and an opt-in inbound server that serves isolated child sessions. Discovery spans a local registry, mDNS, and a2a-switchboard gateways.
+
+- Commands: `/a2a-help`, `/a2a-discover`, `/a2a-agents`, `/a2a-send`, `/a2a-broadcast`, `/a2a-status`, `/a2a-server`, `/a2a-peers`
+- Config: `/config` → Tasks → A2A
 
 ### todo — phased task board
 
@@ -142,6 +149,18 @@ One `todo` tool tracks an ordered phase list with `blockedBy` edges, auto-start,
 
 One `github` tool over the `gh` CLI: `repo_view`, `file_read`, `pr_view`, `pr_diff`, issue/PR/code/commit/repo search with date qualifiers, and `run_watch` for Actions runs with failed-job log tails. Zero npm deps; fails open when `gh` is absent. Mutating flows stay with bash `gh` — which keeps the tool auto-allowed in plan mode.
 
+### sg — AST structural search & rewrite (ast-grep)
+
+Deferred `ast_grep` and `ast_edit` tools wrapping the `ast-grep` / `sg` CLI for syntax-aware structural search and workspace-contained dry-run/apply rewrites across supported languages. Fails open when `ast-grep` is not installed.
+
+### jfind — semantic code search
+
+Deferred `jfind` tool combining a fast lexical prior with a System One judge cascade to answer conceptual code-search queries ("where is X handled?", "how does Y flow?") when exact symbol names aren't known.
+
+### shells — managed background shells
+
+Deferred `shell` tool for starting, reading output from, sending input to, listing, and stopping long-running background processes (dev servers, file watchers, test daemons) cleanly scoped to the session lifecycle.
+
 ### attachments — paste files into prompts
 
 Pasting file paths (or big text) collapses to `[[attach:name]]` tokens with a tray widget; on submit they become real image parts, path chips, or inline file blocks. `alt+shift+v` pastes clipboard file references. Config: `/config` → Files → Attachments.
@@ -152,12 +171,12 @@ The `cron` tool + `/cron` manage recurring prompts in `<agentDir>/cron/jobs.json
 
 ### permission — config-driven tool permissions
 
-Opt-in `permission` settings section: allow/ask/deny rules per tool with wildcards, an `external_directory` deny boundary, and a doom-loop guard on repeated identical calls. No section = no opinion. Headless asks fail closed; `--yolo`/`--auto` auto-approve.
+Opt-in `permission` settings section: allow/ask/deny rules per tool with wildcards (covering built-in tools plus `apply_patch`, `str_replace_editor`, and `shell`), an `external_directory` deny boundary (symlink-canonicalized), and a doom-loop guard on repeated identical calls. No section = no opinion. Headless asks fail closed; `--yolo`/`--auto` auto-approve.
 
 ### serena / fff / rtk — code navigation & search (bundled tools)
 
-- **serena** — semantic code tools (find symbol, references, rename, diagnostics) via a persistent language-server worker
-- **fff** — fast fuzzy file/content search (`ffgrep`, `fffind`) feeding the built-in grep/find experience and `@`-mention completions
+- **serena** — semantic code tools (find symbol, references, rename, diagnostics) via a persistent language-server worker; `/serena-dashboard`, `/serena-restart`
+- **fff** — fast fuzzy file/content search (`ffgrep`, `fffind`, `resolve_file`) feeding the built-in grep/find experience and `@`-mention completions; `/fff-mode`, `/fff-health`, `/fff-rescan`
 - **rtk** — rewrites shell commands through RTK only where RTK supports them (git, ls, rg, test runners); chains, redirects, and inline scripts pass through byte-identical (`/rtk status`, `/config` → Shell → RTK, `RTK_DISABLED=1` to bypass)
 
 ### notify — desktop pings
@@ -170,11 +189,11 @@ The `notify` tool (manual ping, osascript / notify-send / terminal bell) plus tw
 
 ### config — the settings panel
 
-`/config` opens one fullscreen panel covering **pi core settings and every ceulen module**, organized in tabs (Appearance · Model · Interaction · Memory · Context · Shell · Tasks · Providers · Plugins).
+`/config` opens one fullscreen panel covering **pi core settings and every ceulen module**, organized in 11 tabs (`Appearance · Model · Interaction · Memory · Context · Files · Shell · Tools · Tasks · Providers · Plugins`).
 
 - Theme and composer changes preview live while you browse; pi built-in tool toggles apply immediately
-- Module on/off switches and pi-core rows take effect after `/reload`
-- Type any text to fuzzy-search every tab; `Esc` saves and closes
+- Pressing `Esc` discards uncommitted edits cleanly; pressing `Ctrl+S` (or confirming save) persists changes
+- Type any text to fuzzy-search every tab
 - Non-TUI contexts get a text summary: `/config show`
 
 ## Themes
@@ -184,14 +203,14 @@ The `notify` tool (manual ping, osascript / notify-send / terminal bell) plus tw
 ## Turning modules off
 
 ```json
-{ "ceulen": { "disabled": ["munin", "ponytail"] } }
+{ "ceulen": { "disabled": ["munin", "ponytail", "ux"] } }
 ```
 
 In `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json` — a settings-only escape hatch for a broken module (no UI). `/ceulen` lists what's active. Disabled modules register nothing.
 
-The core set — router, usage, ux, classifier, composer, advisor, and the `/config` panel itself — is always on and never appears in the kill-switch list.
+The core set — `router`, `usage`, `classifier`, `composer`, `advisor`, and the `/config` panel itself — is always on and never appears in the kill-switch list.
 
-**Tool loading:** Ceulen activates `tool_search` so the model can load deferred tools on demand. For a known tool such as `classify` or `str_replace_editor`, search its exact name with `limit: 1`. Core workflow tools such as `apply_patch`, `subagent`, `goal`, the Munin search/get/store trio, and Serena navigation stay direct when enabled. Deferring `classify` does not affect internal classifier routing. See [`extensions/lib/registry.ts`](extensions/lib/registry.ts) for the full deferred list.
+**Tool loading:** Ceulen activates `tool_search` so the model can load deferred tools on demand. For a known tool such as `classify`, `str_replace_editor`, `web_screenshot`, or `web_interact`, search its exact name with `limit: 1`. Core workflow tools such as `apply_patch`, `subagent`, `github`, `ux_audit`, and Serena navigation stay direct when enabled; situational tools (`herdr`, `munin_search`/`munin_get`/`munin_store`, `write_plan`, `goal`) activate automatically when their feature is configured or active. Deferring `classify` does not affect internal classifier routing. See [`extensions/lib/registry.ts`](extensions/lib/registry.ts) for the full deferred list.
 
 ## License
 

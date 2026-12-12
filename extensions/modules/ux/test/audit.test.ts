@@ -50,7 +50,7 @@ test("relativeLuminance returns null for garbage", () => {
 test("contrastRatio: white/black = 21, identical = 1", () => {
   assert.equal(contrastRatio("#000", "#000"), 1);
   // ponytail: 21:1 is the WCAG maximum; allow float rounding.
-  const max = contrastRatio("#fff", "#000");
+  const max = contrastRatio("#fff", "#000")!;
   assert.ok(max >= 20 && max <= 21, `expected ~21, got ${max}`);
 });
 
@@ -287,7 +287,7 @@ test("audit: auto-extracts colour/background pairs when none are provided", () =
   const r = audit({ css, pairs: [] });
   assert.equal(r.autoPairs, true);
   assert.equal(r.gates.contrast.results.length, 1); // .card + .dup dedupe to one resolved pair; .muted skipped (no bg in block)
-  assert.equal(r.gates.contrast.results[0].label.startsWith("auto: "), true);
+  assert.equal(r.gates.contrast.results[0].label?.startsWith("auto: "), true);
   assert.equal(r.pass, true);
 });
 
@@ -328,7 +328,7 @@ test("audit.pass is false when contrast fails", () => {
   const result = audit({ css: "", pairs: [{ fg: "#bbb", bg: "#fff", min: 4.5 }] });
   assert.equal(result.pass, false);
   assert.equal(result.gates.contrast.pass, false);
-  assert.ok(result.gates.contrast.results[0].ratio < 4.5);
+  assert.ok((result.gates.contrast.results[0].ratio ?? Infinity) < 4.5);
 });
 
 test("audit.pass is false when hardcoded hex present", () => {
@@ -369,7 +369,7 @@ test("parseHsl accepts slash-alpha syntax", () => {
 
 test("audit: rgb() colour-4 pair yields a parsed passing contrast result, not n/a", () => {
   const result = audit({ css: `.x{color:#111;background:rgb(255 255 255)}`, pairs: [] });
-  const pair = result.gates.contrast.results.find((r) => /auto: \.x/.test(r.label));
+  const pair = result.gates.contrast.results.find((r) => /auto: \.x/.test(r.label ?? ""));
   assert.ok(pair, "pair from rgb() background extracted");
   assert.equal(typeof pair.ratio, "number");
   assert.equal(pair.pass, true);
@@ -383,13 +383,13 @@ test("scanStates: var() with fallback does not mark stylesheet interactive", () 
 });
 
 test("audit tolerates { pairs: null } (behaves like an empty list, no throw)", () => {
-  const result = audit({ css: "", pairs: null });
+  const result = audit({ css: "", pairs: null as never });
   assert.equal(result.gates.contrast.results.length, 0);
   assert.equal(result.gates.contrast.pass, true);
 });
 
 test("audit tolerates { css: null } (behaves like empty string, no throw)", () => {
-  const result = audit({ css: null, pairs: [] });
+  const result = audit({ css: null as never, pairs: [] });
   assert.equal(result.gates.tokens.pass, true);
   assert.equal(result.gates.states.pass, true);
 });
@@ -405,7 +405,7 @@ test("parseHex accepts 3/4/6/8-digit hex and strips alpha", () => {
 });
 
 test("parseOklch converts to sRGB (white and black extremes)", () => {
-  const white = parseOklch("oklch(100% 0 0)");
+  const white = parseOklch("oklch(100% 0 0)")!;
   assert.ok(Math.abs(white[0] - 255) < 2, `white R ~255, got ${white[0]}`);
   const black = parseOklch("oklch(0% 0 0)");
   assert.deepEqual(black, [0, 0, 0]);
@@ -419,13 +419,13 @@ test("parseOklch returns null on garbage", () => {
 // REVIEW FIX 1 (HIGH): percentage lightness must divide by 100, not 1.
 // oklch(50% ...) is mid-grey, NOT white.
 test("parseOklch percentage L does not collapse to white (regression)", () => {
-  const mid = parseOklch("oklch(50% 0 0)");
+  const mid = parseOklch("oklch(50% 0 0)")!;
   assert.ok(Math.abs(mid[0] - 99) < 15, `mid-grey ~99, got ${mid[0]}`);
   assert.ok(mid[0] < 200, "must not be near-white");
 });
 
 test("parseOklch saturates correctly (blue hue)", () => {
-  const blue = parseOklch("oklch(60% 0.18 250)");
+  const blue = parseOklch("oklch(60% 0.18 250)")!;
   assert.ok(blue[2] > blue[0], "B must dominate R");
   assert.ok(blue[2] > blue[1], "B must dominate G");
 });
@@ -434,14 +434,14 @@ test("parseOklch saturates correctly (blue hue)", () => {
 // *255, or APCA double-linearizes oklch values (contrast becomes wrong).
 test("parseOklch gamma-encodes (APCA contrast on oklch matches hex equivalent)", () => {
   // oklch(~21% 0 0) ≈ #333 grey. Cross-check APCA treats them alike.
-  const hexLc = apcaContrastLc("#333333", "#ffffff");
-  const okLc = apcaContrastLc("oklch(22.6% 0 0)", "oklch(100% 0 0)");
+  const hexLc = apcaContrastLc("#333333", "#ffffff")!;
+  const okLc = apcaContrastLc("oklch(22.6% 0 0)", "oklch(100% 0 0)")!;
   assert.ok(Math.abs(hexLc - okLc) < 8, `hex ${hexLc} vs oklch ${okLc} must agree`);
 });
 
 test("parseColor routes hex and oklch to the right parser", () => {
   assert.deepEqual(parseColor("#111111"), [17, 17, 17]);
-  assert.deepEqual(parseColor("oklch(100% 0 0)")[0], 255);
+  assert.deepEqual(parseColor("oklch(100% 0 0)")![0], 255);
   assert.equal(parseColor("nope"), null);
 });
 
@@ -496,13 +496,13 @@ test("audit: bg pairs with the colour token inside a layered background value", 
 // --- APCA contrast (primary gate) -----------------------------------------
 
 test("apcaContrastLc: black on white ≈ Lc 105 (near the known max)", () => {
-  const lc = apcaContrastLc("#000000", "#ffffff");
+  const lc = apcaContrastLc("#000000", "#ffffff")!;
   assert.ok(lc >= 100 && lc <= 107, `expected ~105, got ${lc}`);
   assert.ok(lc > 0, "dark text on light bg must be positive (BoW polarity)");
 });
 
 test("apcaContrastLc: white on black is negative (WoB polarity)", () => {
-  const lc = apcaContrastLc("#ffffff", "#000000");
+  const lc = apcaContrastLc("#ffffff", "#000000")!;
   assert.ok(lc < 0, "light text on dark bg must be negative");
   assert.ok(lc <= -100, `expected ~-106, got ${lc}`);
 });
@@ -510,7 +510,7 @@ test("apcaContrastLc: white on black is negative (WoB polarity)", () => {
 test("apcaContrastLc: dark-theme thin-text slop FAILS where WCAG passes", () => {
   // #aaa light grey on #1e1e1e dark — the classic text-only-model dark slop.
   // APCA catches this; WCAG ratio would pass it.
-  const lc = apcaContrastLc("#aaaaaa", "#1e1e1e");
+  const lc = apcaContrastLc("#aaaaaa", "#1e1e1e")!;
   assert.ok(lc < 0, "must be negative (WoB)");
   assert.ok(Math.abs(lc) < 75, `Lc ${lc} should fail body threshold (75), proving APCA > WCAG`);
 });
@@ -560,7 +560,7 @@ test("audit reports both APCA Lc and WCAG ratio in contrast results", () => {
   const result = audit({ css: "", pairs: [{ fg: "#111111", bg: "#ffffff", label: "body", weight: 400, size: 16 }] });
   const r = result.gates.contrast.results[0];
   assert.ok(r.apca !== null && r.apca > 100, "APCA Lc present and high for black-on-white");
-  assert.ok(r.ratio > 15, "WCAG ratio present (~21)");
+  assert.ok(r.ratio !== null && r.ratio > 15, "WCAG ratio present (~21)");
   assert.equal(r.pass, true);
   assert.equal(r.apcaMin, 75);
 });
@@ -571,7 +571,7 @@ test("audit fails when APCA Lc is below threshold even if WCAG ratio passes", ()
   assert.equal(result.gates.contrast.pass, false, "must fail on APCA");
   assert.equal(result.pass, false);
   const r = result.gates.contrast.results[0];
-  assert.ok(r.ratio >= 4.5, "WCAG sidecar still passes for reporting");
+  assert.ok(r.ratio !== null && r.ratio >= 4.5, "WCAG sidecar still passes for reporting");
 });
 
 test("audit still works with legacy pairs (no weight/size) — APCA default 75", () => {

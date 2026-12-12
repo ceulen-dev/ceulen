@@ -31,7 +31,7 @@ import {
   metrics,
 } from "./lib/client";
 import { A2AServer, type SessionRunner } from "./lib/server";
-import { beginChildFactory, endChildFactory, markChildSession } from "../../lib/child-session.js";
+import { beginChildFactory, endChildFactory, isChildSession, markChildSession } from "../../lib/child-session.js";
 import { formatPeers, listPeers } from "./lib/discovery";
 import { childTranscriptDir } from "./lib/persistence";
 import { activityLine, activityStatusLine, activityToText, classifyLine, dispatchLabel, preview, type InboundActivity } from "./lib/activity";
@@ -1006,21 +1006,14 @@ export default function a2aExtension(pi: ExtensionAPI): void {
   // -------------------------------------------------------------------------
 
   // Live model changes → refresh the session descriptor (registry file + card).
-  pi.on("model_select", async () => {
+  pi.on("model_select", async (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     if (server) server.refreshDescriptor();
   });
 
   let lastA2aCtx: ExtensionContext | undefined;
   pi.on("session_start", async (_event, ctx) => {
-    // Only HOST sessions serve inbound A2A. SDK-created child sessions (a2a
-    // inbound tasks via makeSessionRunner, pi-subagent children) have
-    // hasUI=false AND mode='print' — without this guard every child would
-    // auto-start its own A2AServer: same-pid registry overwrite, port climbing
-    // per task, and duplicate gateway registration. The host session is the
-    // single inbound server; children only run the task. json-mode hosts are
-    // long-lived headless HOSTS (mode='json'), not children — they keep the
-    // auto-start. lastA2aCtx (completions/cfgFor context) is captured BELOW
-    // the guard so a child session can't overwrite the host's ctx.
+    if (isChildSession(ctx.sessionManager)) return;
     if (!ctx.hasUI && ctx.mode !== "json") return;
     lastA2aCtx = ctx;
     const cfg = cfgFor(ctx);
@@ -1059,13 +1052,7 @@ export default function a2aExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    // Only the HOST session owns the inbound server. Child sessions share
-    // this cached extension factory (the loader caches it per process), so
-    // the session_shutdown makeSessionRunner now emits for each child would
-    // otherwise stop the host's shared `server` mid-dispatch. Same host-only
-    // classification as session_start above: children have hasUI=false and
-    // mode "print"; json-mode hosts are long-lived HOSTS, not children —
-    // they keep the shutdown.
+    if (isChildSession(ctx.sessionManager)) return;
     if (!ctx.hasUI && ctx.mode !== "json") return;
     if (server) {
       try {

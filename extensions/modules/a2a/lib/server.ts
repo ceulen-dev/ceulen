@@ -668,7 +668,11 @@ export class A2AServer {
 
     let lastErr: unknown = null;
     for (const port of attempts) {
-      const srv = createServer((req, res) => this.handle(req, res));
+      const srv = createServer((req, res) => {
+        void this.handle(req, res).catch(() => {
+          /* guarded inside handle(); avoid unhandled rejection */
+        });
+      });
       try {
         await new Promise<void>((resolve, reject) => {
           srv.once("error", reject);
@@ -684,6 +688,11 @@ export class A2AServer {
         return { host, port: this.boundPort, url: this.publicUrl() };
       } catch (e: any) {
         lastErr = e;
+        // Reset state if discovery or gateway startup failed after listen().
+        if (this.http === srv) {
+          this.http = null;
+          this.boundPort = null;
+        }
         // EADDRINUSE → close this half-bound server and try the next port.
         try {
           srv.close();
@@ -866,7 +875,11 @@ export class A2AServer {
     if (!isTrustedPeer(identity, this.cfg)) {
       return this.send(res, 403, jsonrpcError(null, -32052, "untrusted peer"));
     }
-    if (!this.limiter.check(identity)) {
+    // Key the rate limiter on the authenticated principal (token name for
+    // per-peer tokens, clientIp otherwise) — never on self-asserted
+    // X-A2A-Identity, which a caller could rotate per request to bypass limits.
+    const rateKey = auth.provenance === "token" ? identity : `ip:${clientIp || "local"}`;
+    if (!this.limiter.check(rateKey)) {
       metrics.rateLimited += 1;
       return this.send(res, 429, jsonrpcError(null, -32051, "rate limited"));
     }
@@ -897,9 +910,10 @@ export class A2AServer {
     const isV1 = (v1Norm: string): boolean => norm === v1Norm;
 
     if (norm === "messagesend" || norm === "sendmessage") {
-      // Concurrency cap (blocking pool): reject when too many blocking tasks
-      // are already running. Detached tasks do not compete for this pool.
-      if (this.running >= this.cfg.server.maxConcurrent) {
+      // Concurrency cap: detached (returnImmediately) calls use the detached
+      // pool and must not be 503-rejected just because the blocking pool is full.
+      const canUseDetached = wantsImmediateReturn(params) && this.detachedRunning < this.cfg.server.maxConcurrent;
+      if (!canUseDetached && this.running >= this.cfg.server.maxConcurrent) {
         return this.send(
           res,
           503,
@@ -1356,6 +1370,7 @@ export class A2AServer {
         }
       }
     }, 500);
+    interval.unref?.();
     res.on("close", () => {
       clearInterval(interval);
       st.subscribeWatchers = st.subscribeWatchers.filter((w) => w !== watcher);
@@ -1426,6 +1441,7 @@ export class A2AServer {
   }
 
   private send(res: ServerResponse, status: number, body: any): void {
+    if (res.headersSent || res.destroyed || res.writableEnded) return;
     const json = JSON.stringify(body);
     res.writeHead(status, {
       "Content-Type": "application/json",

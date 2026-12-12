@@ -2,7 +2,7 @@
 name: ux-capture
 disable-model-invocation: true
 description: >
-  Capture playbook for the pi-ux render-and-inspect loop: screenshotting a UI
+  Capture playbook for the ceulen ux render-and-inspect loop: screenshotting a UI
   you just built via local headless Chrome vs web_screenshot, daemon
   reachability (localhost vs LAN IP vs host.docker.internal), SSRF-protected
   daemons, and cloudflared tunnels. Load when setting up render inspection or
@@ -15,7 +15,7 @@ description: >
 Judge captures at viewer resolution (1×–3×); never chase sub-visible precision.
 
 **Disable entrance animations when capturing**: pass `reduced_motion=true` to
-`web_screenshot` / `web_interact` (pi-web ≥0.16.0), or add
+`web_screenshot` / `web_interact` (ceulen `web` module), or add
 `--force-prefers-reduced-motion` to manual headless Chrome (or emulate the media
 query). Pages rightly use staggered page-load reveals with `opacity:0`
 backwards-fill — captured mid-animation they screenshot as blank sections,
@@ -25,7 +25,7 @@ fully visible and readable.
 
 **Capture at the brief's target viewport.** Web pages: 1280–1440 wide. App
 screens and mobile-first briefs: the width the brief names (usually 390) at
-its target height (~844). pi-web handles this honestly now: `web_screenshot`
+its target height (~844). The `web` module handles this honestly: `web_screenshot`
 and `web_interact` with `width`/`viewport` below 500px automatically use CDP
 device-metrics emulation (true 390px CSS viewport) and return a
 `scrollWidth`/`innerWidth` probe — `scrollWidth > width` means overflowing CSS.
@@ -35,7 +35,7 @@ and crops (see the layout probe below for the wrapper that does it honestly).
 If content overflows or dead-ends at the target size, the page is broken —
 **fix the page. Never widen the viewport to make a problem invisible.**
 
-## Interaction — web_interact (pi-web ≥0.16.0)
+## Interaction — web_interact (load via `tool_search`)
 
 A screenshot proves the page LOOKS right; only interaction proves it WORKS.
 After visual inspection, verify behavior with `web_interact` — one call = one
@@ -168,7 +168,7 @@ probe): `npm i puppeteer-core` once, then launch with
 Probe with `document.documentElement.scrollWidth` via `page.evaluate` before
 screenshotting; `page.screenshot({ fullPage: true })` for the tall capture.
 
-## Default — web_screenshot (pi-web ≥0.16.0, auto local detection)
+## Default — web_screenshot (load via `tool_search`, auto local detection)
 
 `web_screenshot` auto-routes localhost/LAN/file URLs to the locally installed
 headless Chrome and returns the PNG inline — no daemon, no manual commands:
@@ -185,14 +185,14 @@ headless Chrome and returns the PNG inline — no daemon, no manual commands:
   STALE HUNG server on the port (accepts TCP, returns nothing) — `lsof -ti
   :PORT` and kill it before diagnosing the tools.
 
-## Fallback — manual headless Chrome (pi-web <0.7.0 or if the tool errors)
+## Fallback — manual headless Chrome (if `web_screenshot` errors or is disabled)
 
 Headless Chrome writes the PNG; the `read` tool shows it inline (multimodal models see it). Keep `--window-size` at the target viewport (e.g. `390,844` for a phone screen) — never widen it to hide overflow.
 
 - Linux: `google-chrome --headless --screenshot=/tmp/shot.png --window-size=1280,800 http://localhost:PORT` (or `chromium`)
 - macOS: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=/tmp/shot.png --window-size=1280,800 http://localhost:PORT`
 
-## Alternative — web_screenshot (daemon-rendered, pi-web 0.6.2+)
+## Alternative — web_screenshot (daemon-rendered)
 
 The screenshot URL is navigated by the DAEMON's browser, so addresses must resolve on the daemon host:
 

@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import path from "node:path";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { row, type PanelRow } from "../../lib/panel.js";
-import { agentDirs } from "../../lib/registry.js";
+import { agentDirs } from "../../lib/settings-io.js";
 
 /** Tools enabled at startup when `defaultTools` does not change them —
  *  pi's DEFAULT_TOOL_NAMES (core/settings-manager.js), replicated locally

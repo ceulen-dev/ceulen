@@ -5,6 +5,8 @@ import { parseSemver, supportsFindPassthrough } from "./version-gate.js";
 import { isSafeRewrite } from "./safe-rewrite.js";
 import { readRtkSettings } from "./lib/settings.js";
 
+import { isChildSession } from "../../lib/child-session.js";
+
 const REWRITE_TIMEOUT_MS = 2_000;
 const RTK_UNAVAILABLE_RETRY_MS = 30_000;
 const MIN_SUPPORTED_RTK: [number, number, number] = [0, 23, 0];
@@ -29,19 +31,12 @@ const RTK_NOTE =
   "(git, ls, rg, read, test runners as single commands); chains, redirects, " +
   "inline scripts, and unsupported commands pass through unchanged.";
 
-let sessionEnabled = true;
-let rtkUnavailableNotified = false;
+// Binary probe cache is process-wide; per-session toggle/notification state
+// lives inside piRtkExtension() so child sessions cannot reset host state.
 let rtkAvailable: boolean | undefined;
 let rtkLastCheckedAt = 0;
 let rtkSupportsFindPassthrough = false;
 let rtkVersion: string | null = null;
-// Dedupes the pass-through notify: two identical chains back to back notify
-// once. Reset on session_start.
-let lastPassthroughCommand = "";
-
-function rewritingEnabled(): boolean {
-  return sessionEnabled && !isRtkDisabled();
-}
 
 function isRtkDisabled(): boolean {
   const val = process.env.RTK_DISABLED;
@@ -50,9 +45,20 @@ function isRtkDisabled(): boolean {
   return lower === "1" || lower === "true" || lower === "yes" || lower === "y";
 }
 
-function notifyRtkUnavailable(ctx: ExtensionContext, message: string): void {
-  if (rtkUnavailableNotified) return;
-  rtkUnavailableNotified = true;
+interface RtkSessionState {
+  sessionEnabled: boolean;
+  rtkUnavailableNotified: boolean;
+  lastPassthroughCommand: string;
+  probePromise?: Promise<boolean>;
+}
+
+function rewritingEnabled(state: RtkSessionState): boolean {
+  return state.sessionEnabled && !isRtkDisabled();
+}
+
+function notifyRtkUnavailable(state: RtkSessionState, ctx: ExtensionContext, message: string): void {
+  if (state.rtkUnavailableNotified) return;
+  state.rtkUnavailableNotified = true;
   if (ctx.hasUI) ctx.ui.notify(message, "warning");
   else console.warn(message);
 }
@@ -63,7 +69,7 @@ async function getRtkVersion(pi: ExtensionAPI): Promise<string | null> {
   return result.stdout.trim() || null;
 }
 
-async function checkRtkAvailable(pi: ExtensionAPI, ctx: ExtensionContext): Promise<boolean> {
+async function checkRtkAvailable(state: RtkSessionState, pi: ExtensionAPI, ctx: ExtensionContext): Promise<boolean> {
   // Availability gate: rtk >= 0.23.0 for `rtk rewrite`. A >= 0.46 binary does
   // NOT affect availability — it only re-enables find passthrough below.
   // Conservatively reset passthrough on every check; only a verified >=0.46
@@ -74,7 +80,7 @@ async function checkRtkAvailable(pi: ExtensionAPI, ctx: ExtensionContext): Promi
   if (!version) {
     rtkAvailable = false;
     rtkLastCheckedAt = Date.now();
-    notifyRtkUnavailable(ctx, "[pi-rtk] rtk binary not found in PATH; shell command rewrites will pass through unchanged");
+    notifyRtkUnavailable(state, ctx, "[pi-rtk] rtk binary not found in PATH; shell command rewrites will pass through unchanged");
     return false;
   }
 
@@ -82,7 +88,7 @@ async function checkRtkAvailable(pi: ExtensionAPI, ctx: ExtensionContext): Promi
   if (parsedVersion && !isAtLeastVersion(parsedVersion, MIN_SUPPORTED_RTK)) {
     rtkAvailable = false;
     rtkLastCheckedAt = Date.now();
-    notifyRtkUnavailable(ctx, `[pi-rtk] ${version} is too old; need rtk >= 0.23.0 for \`rtk rewrite\`; shell command rewrites will pass through unchanged`);
+    notifyRtkUnavailable(state, ctx, `[pi-rtk] ${version} is too old; need rtk >= 0.23.0 for \`rtk rewrite\`; shell command rewrites will pass through unchanged`);
     return false;
   }
 
@@ -92,18 +98,19 @@ async function checkRtkAvailable(pi: ExtensionAPI, ctx: ExtensionContext): Promi
   rtkSupportsFindPassthrough = !!parsedVersion && supportsFindPassthrough(version);
   rtkAvailable = true;
   rtkLastCheckedAt = Date.now();
-  rtkUnavailableNotified = false;
+  state.rtkUnavailableNotified = false;
   return true;
 }
 
-async function ensureRtkAvailableForRewrite(pi: ExtensionAPI, ctx: ExtensionContext): Promise<boolean> {
+async function ensureRtkAvailableForRewrite(state: RtkSessionState, pi: ExtensionAPI, ctx: ExtensionContext): Promise<boolean> {
+  if (state.probePromise) await state.probePromise;
   if (rtkAvailable !== false) return true;
   if (Date.now() - rtkLastCheckedAt < RTK_UNAVAILABLE_RETRY_MS) return false;
-  return checkRtkAvailable(pi, ctx);
+  return checkRtkAvailable(state, pi, ctx);
 }
 
-async function rewriteCommand(pi: ExtensionAPI, command: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<string | null> {
-  if (!(await ensureRtkAvailableForRewrite(pi, ctx))) return null;
+async function rewriteCommand(state: RtkSessionState, pi: ExtensionAPI, command: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<string | null> {
+  if (!(await ensureRtkAvailableForRewrite(state, pi, ctx))) return null;
 
   const result = await pi.exec("rtk", ["rewrite", command], {
     timeout: REWRITE_TIMEOUT_MS,
@@ -114,13 +121,13 @@ async function rewriteCommand(pi: ExtensionAPI, command: string, ctx: ExtensionC
     if (signal?.aborted) return null;
     rtkAvailable = false;
     rtkLastCheckedAt = Date.now();
-    notifyRtkUnavailable(ctx, "[pi-rtk] rtk rewrite failed to start; shell command rewrites will pass through unchanged");
+    notifyRtkUnavailable(state, ctx, "[pi-rtk] rtk rewrite failed to start; shell command rewrites will pass through unchanged");
     return null;
   }
 
   rtkAvailable = true;
   rtkLastCheckedAt = Date.now();
-  rtkUnavailableNotified = false;
+  state.rtkUnavailableNotified = false;
   if (result.killed) return null;
   // rtk rewrite exit codes: 0 = no rewrite (empty stdout), 1 = error,
   // 3 = successful rewrite (rewritten command in stdout).
@@ -138,13 +145,13 @@ async function rewriteCommand(pi: ExtensionAPI, command: string, ctx: ExtensionC
  *  gate allowed reaching the binary (enabled, mode on, chain rules passed)
  *  regardless of the outcome. The tool_call path uses it to surface honest
  *  pass-through notifies; the user_bash path ignores it. */
-async function maybeRewriteCommand(pi: ExtensionAPI, command: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<string | null> {
-  const outcome = await decideRewrite(pi, command, ctx, signal);
+async function maybeRewriteCommand(state: RtkSessionState, pi: ExtensionAPI, command: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<string | null> {
+  const outcome = await decideRewrite(state, pi, command, ctx, signal);
   return outcome.rewritten;
 }
 
-async function decideRewrite(pi: ExtensionAPI, command: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ rewritten: string | null; consulted: boolean }> {
-  if (!rewritingEnabled()) return { rewritten: null, consulted: false };
+async function decideRewrite(state: RtkSessionState, pi: ExtensionAPI, command: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ rewritten: string | null; consulted: boolean }> {
+  if (!rewritingEnabled(state)) return { rewritten: null, consulted: false };
   if (typeof command !== "string" || command.trim() === "") return { rewritten: null, consulted: false };
   if (command.trimStart().startsWith("rtk ")) return { rewritten: null, consulted: false };
   const settings = readRtkSettings();
@@ -154,7 +161,7 @@ async function decideRewrite(pi: ExtensionAPI, command: string, ctx: ExtensionCo
   // chains (90% of this repo's measured traffic failed open anyway), so this
   // saves a wasted process per call.
   if (settings.chained === "never" && hasUnquotedChainOperator(command)) return { rewritten: null, consulted: false };
-  let rewritten = await rewriteCommand(pi, command, ctx, signal);
+  let rewritten = await rewriteCommand(state, pi, command, ctx, signal);
   let consulted = true;
   if (rewritten && rewritten !== command && !isSafeRewrite(command, rewritten)) {
     rewritten = null;
@@ -182,14 +189,14 @@ function hasUnquotedChainOperator(command: string): boolean {
   return false;
 }
 
-async function showRtkStatus(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
-  const available = await checkRtkAvailable(pi, ctx);
+async function showRtkStatus(state: RtkSessionState, pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+  const available = await checkRtkAvailable(state, pi, ctx);
   // Reuse the version checkRtkAvailable just fetched — no second spawn.
   const version = available ? rtkVersion : null;
   const envDisabled = isRtkDisabled();
   const cacheState = rtkAvailable === false ? `unavailable (retry in ${Math.max(0, Math.ceil((RTK_UNAVAILABLE_RETRY_MS - (Date.now() - rtkLastCheckedAt)) / 1000))}s)` : "available";
   const lines = [
-    `Session toggle: ${sessionEnabled ? "enabled" : "disabled"}`,
+    `Session toggle: ${state.sessionEnabled ? "enabled" : "disabled"}`,
     `RTK_DISABLED: ${envDisabled ? "1 (rewrites bypassed)" : "not set"}`,
     `Runtime cache: ${cacheState}`,
     `Binary: ${version ?? "rtk not detected on PATH"}`,
@@ -198,10 +205,10 @@ async function showRtkStatus(pi: ExtensionAPI, ctx: ExtensionContext): Promise<v
   ctx.ui.notify(lines.join("\n"), "info");
 }
 
-async function handleRtkCommand(pi: ExtensionAPI, args: string, ctx: ExtensionContext): Promise<void> {
+async function handleRtkCommand(state: RtkSessionState, pi: ExtensionAPI, args: string, ctx: ExtensionContext): Promise<void> {
   const subcommand = args.trim();
   if (subcommand.length === 0) {
-    await showRtkStatus(pi, ctx);
+    await showRtkStatus(state, pi, ctx);
     return;
   }
 
@@ -211,16 +218,21 @@ async function handleRtkCommand(pi: ExtensionAPI, args: string, ctx: ExtensionCo
   }
 
   if (subcommand === "status") {
-    await showRtkStatus(pi, ctx);
+    await showRtkStatus(state, pi, ctx);
     return;
   }
 
-  sessionEnabled = subcommand === "enable";
-  ctx.ui.notify(`pi-rtk ${sessionEnabled ? "enabled" : "disabled"} for this session`, "info");
+  state.sessionEnabled = subcommand === "enable";
+  ctx.ui.notify(`pi-rtk ${state.sessionEnabled ? "enabled" : "disabled"} for this session`, "info");
 }
 
 export default function piRtkExtension(pi: ExtensionAPI) {
   const localBashOperations = createLocalBashOperations();
+  const state: RtkSessionState = {
+    sessionEnabled: true,
+    rtkUnavailableNotified: false,
+    lastPassthroughCommand: "",
+  };
 
   pi.registerCommand("rtk", {
     description: "Control pi-rtk shell command rewriting",
@@ -231,23 +243,29 @@ export default function piRtkExtension(pi: ExtensionAPI) {
       return items.length > 0 ? items : null;
     },
     handler: async (args, ctx) => {
-      await handleRtkCommand(pi, args, ctx);
+      await handleRtkCommand(state, pi, args, ctx);
     },
   });
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     // Reset per-session toggle
-    sessionEnabled = true;
-    rtkUnavailableNotified = false;
-    lastPassthroughCommand = "";
-    await checkRtkAvailable(pi, ctx);
-  });
-
-  pi.on("session_shutdown", async (_event, ctx) => {
+    state.sessionEnabled = true;
+    state.rtkUnavailableNotified = false;
+    state.lastPassthroughCommand = "";
+    // Non-blocking startup probe: don't stall session_start up to 2s;
+    // before_agent_start and rewriteCommand await probePromise if still running.
+    const p = checkRtkAvailable(state, pi, ctx)
+      .catch(() => false)
+      .finally(() => {
+        if (state.probePromise === p) state.probePromise = undefined;
+      });
+    state.probePromise = p;
   });
 
   pi.on("before_agent_start", async (event) => {
-    if (!rewritingEnabled()) return;
+    if (!rewritingEnabled(state)) return;
+    if (state.probePromise) await state.probePromise;
     // Truth gate: when the binary is known-missing, rewrites pass through —
     // don't tell the model its commands are rewritten. Re-checked every turn,
     // so once the 30s re-probe flips rtkAvailable back to true, the note
@@ -268,7 +286,7 @@ export default function piRtkExtension(pi: ExtensionAPI) {
       if (!isToolCallEventType("bash", event)) return;
 
       const originalCommand = event.input.command;
-      const outcome = await decideRewrite(pi, originalCommand, ctx, ctx.signal);
+      const outcome = await decideRewrite(state, pi, originalCommand, ctx, ctx.signal);
       const rewritten = outcome.rewritten;
       if (rewritten && rewritten !== originalCommand) {
         // Notify when a command is rewritten so the model sees the discrepancy
@@ -282,8 +300,8 @@ export default function piRtkExtension(pi: ExtensionAPI) {
         // the shell runs the ORIGINAL bytes. Surface it so the model doesn't
         // argue with its own tool-call echo. Consecutive identical
         // pass-throughs notify once (repeated test-runner chains).
-        if (originalCommand !== lastPassthroughCommand) {
-          lastPassthroughCommand = originalCommand;
+        if (originalCommand !== state.lastPassthroughCommand) {
+          state.lastPassthroughCommand = originalCommand;
           ctx.ui.notify(`[pi-rtk] passed through unchanged: ${originalCommand.slice(0, 80)}`, "info");
         }
       }
@@ -298,7 +316,7 @@ export default function piRtkExtension(pi: ExtensionAPI) {
     try {
       if (event.excludeFromContext) return;
 
-      const rewritten = await maybeRewriteCommand(pi, event.command, ctx, ctx.signal);
+      const rewritten = await maybeRewriteCommand(state, pi, event.command, ctx, ctx.signal);
       if (!rewritten || rewritten === event.command) return;
       return {
         operations: {

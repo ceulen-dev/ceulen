@@ -22,17 +22,39 @@ export function buildDarwinArgs(title: string, message: string, sound: boolean):
 /** notify-send args; app name "Pi" so the desktop shows a sane sender.
  *  ponytail: sound flag dropped — notify-send has no portable sound story. */
 export function buildNotifySendArgs(title: string, message: string, _sound: boolean): string[] {
-  return ["-a", "Pi", title, message];
+  return ["-a", "Pi", "--", title, message];
 }
 
 /** Injectable seam — resolves when the notifier exits 0, rejects otherwise. */
 export type SpawnFn = (cmd: string, args: string[]) => Promise<void>;
 
+const NOTIFY_SPAWN_TIMEOUT_MS = 10_000;
+
 function defaultSpawn(cmd: string, args: string[]): Promise<void> {
   return new Promise((resolveP, rejectP) => {
+    let settled = false;
     const child = spawn(cmd, args, { stdio: "ignore" });
-    child.on("error", rejectP);
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* best-effort */
+      }
+      rejectP(new Error(`${cmd} timed out after ${NOTIFY_SPAWN_TIMEOUT_MS}ms`));
+    }, NOTIFY_SPAWN_TIMEOUT_MS);
+    timer.unref?.();
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectP(err);
+    });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       if (code === 0) resolveP();
       else rejectP(new Error(`${cmd} exited with code ${code}`));
     });

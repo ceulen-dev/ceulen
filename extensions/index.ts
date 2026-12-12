@@ -10,8 +10,23 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isChildSession } from "./lib/child-session.js";
 import { loadCwdEnvFilesIfTrusted, migrateSecretsFromSettings } from "./lib/env.js";
 import { MODULES, readDisabled, type ModuleConfig, type ModuleLoadDeps } from "./lib/registry.js";
+
+/** Prototype-safe wrapper over an ExtensionAPI (preserves class methods and
+ *  private fields if ExtensionAPI is ever a class instance). */
+function wrapApi(pi: ExtensionAPI, overrides: Record<string, unknown>): ExtensionAPI {
+  return new Proxy(pi as unknown as Record<string, unknown>, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(overrides, prop)) {
+        return overrides[prop];
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as unknown as ExtensionAPI;
+}
 
 // Guards the ONE namespace bundle modules share: pi merges every module's
 // registrations into a single extension object, where a duplicate name
@@ -37,8 +52,7 @@ export function guarded(pi: ExtensionAPI, mod: string, owner: Map<string, string
     renderer: (t: string) => t,
     provider: (p: string | { name: string }) => (typeof p === "string" ? p : p.name),
   };
-  return {
-    ...pi,
+  return wrapApi(pi, {
     registerCommand: claim("command", keyOf.command, pi.registerCommand.bind(pi)),
     registerTool: claim("tool", keyOf.tool, pi.registerTool.bind(pi)),
     registerFlag: claim("flag", keyOf.flag, pi.registerFlag.bind(pi)),
@@ -46,21 +60,20 @@ export function guarded(pi: ExtensionAPI, mod: string, owner: Map<string, string
     registerMessageRenderer: claim("renderer", keyOf.renderer, pi.registerMessageRenderer.bind(pi)),
     registerEntryRenderer: claim("entry-renderer", keyOf.renderer, pi.registerEntryRenderer.bind(pi)),
     registerProvider: claim("provider", keyOf.provider, pi.registerProvider.bind(pi)),
-  } as ExtensionAPI;
+  });
 }
 
 /** Inject `exposure: "deferred"` onto a module's listed tools at registration
  *  — the registry's `deferredTools` list is the single tier source. Returns pi
- *  unchanged when the module defers nothing. */
-function withDeferred(pi: ExtensionAPI, names?: string[]): ExtensionAPI {
+ *  unchanged when the module defers nothing. Exported for tests. */
+export function withDeferred(pi: ExtensionAPI, names?: string[]): ExtensionAPI {
   if (!names?.length) return pi;
   const deferred = new Set(names);
   const registerTool = pi.registerTool.bind(pi);
-  return {
-    ...pi,
+  return wrapApi(pi, {
     registerTool: (tool: Parameters<typeof pi.registerTool>[0]) =>
       registerTool(deferred.has(tool.name) ? { ...tool, exposure: "deferred" as const } : tool),
-  } as ExtensionAPI;
+  });
 }
 
 export default function ceulen(pi: ExtensionAPI) {
@@ -70,7 +83,12 @@ export default function ceulen(pi: ExtensionAPI) {
   // (trusted repo scope, then agent dir), mirroring pi-evolve/pi-selfskills.
   const disabled = new Set(readDisabled());
 
-  pi.registerCommand("ceulen", {
+  // One ownership map for the whole bundle — including the top-level /ceulen
+  // command so no module can silently overwrite it.
+  const owner = new Map<string, string>();
+  const bundlePi = guarded(pi, "ceulen", owner);
+
+  bundlePi.registerCommand("ceulen", {
     description: "Ceulen config — module status",
     handler: async (_args, ctx) => {
       // Grouped by each module's registry category (OMP taxonomy) — same
@@ -85,9 +103,10 @@ export default function ceulen(pi: ExtensionAPI) {
       for (const [cat, g] of byCat) {
         lines.push(`${cat}: ${g.active.join(", ")}${g.off.length ? ` (disabled: ${g.off.join(", ")})` : ""}`);
       }
-      const activeCount = MODULES.length - disabled.size;
+      const activeModules = MODULES.filter((m) => !disabled.has(m.name));
+      const activeCount = activeModules.length;
       const core = MODULES.filter((m) => m.core).map((m) => m.name);
-      const deferredCount = MODULES.reduce((n, m) => n + (m.deferredTools?.length ?? 0), 0);
+      const deferredCount = activeModules.reduce((n, m) => n + (m.deferredTools?.length ?? 0), 0);
       ctx.ui.notify(
         `Ceulen ${activeCount} module(s) active:\n  ${lines.join("\n  ")}` +
           (core.length ? `\nCore (always on): ${core.join(", ")}` : "") +
@@ -106,17 +125,18 @@ export default function ceulen(pi: ExtensionAPI) {
   // session. Registered first (handlers fire in registration order); sub keeps
   // its own idempotent call as a safety net when this entry is bypassed.
   pi.on("session_start", async (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     loadCwdEnvFilesIfTrusted(ctx);
     // One-time migration: secrets saved pre-fix sit in PLAINTEXT settings.json
     // — move them into <agentDir>/.env.local (0600) and scrub. Env was already
     // winning at read time, so effective values are unchanged.
-    migrateSecretsFromSettings();
+    migrateSecretsFromSettings(ctx.cwd);
     // Discovery activation: pi only auto-activates tool_search for MCP
     // servers — extension-registered deferred tools get nothing. Ceulen owns
     // the activation (the /config Built-in tools section has no tool_search
-    // row for exactly this reason): when the bundle has a deferred tier, the
-    // discovery tool must be declared or the tier is unreachable by the model.
-    if (MODULES.some((m) => m.deferredTools?.length)) {
+    // row for exactly this reason): when any enabled module has a deferred
+    // tier, the discovery tool must be declared or the tier is unreachable.
+    if (MODULES.some((m) => !disabled.has(m.name) && (m.deferredTools?.length ?? 0) > 0)) {
       const all = new Set(pi.getAllTools().map((t) => t.name));
       if (all.has("tool_search")) {
         const active = pi.getActiveTools();
@@ -127,21 +147,20 @@ export default function ceulen(pi: ExtensionAPI) {
     }
   });
 
-  // One ownership map for the whole loop — this is what makes guarded() able
-  // to see every module's claims (see guarded() docstring).
-  const owner = new Map<string, string>();
   // Per-module config contribution factories, closed over THAT module's guarded
   // pi (router's save re-registers its provider — a claim that must stay the
   // router module's). The config module receives this map and calls the
   // factories per /config open.
-  const configContribs = new Map<string, () => ModuleConfig>();
+  const configContribs = new Map<string, () => ModuleConfig | Promise<ModuleConfig>>();
   const deps: ModuleLoadDeps = { configContribs };
   for (const m of MODULES) {
     if (disabled.has(m.name)) continue;
     const g = guarded(withDeferred(pi, m.deferredTools), m.name, owner);
-    if (m.config) configContribs.set(m.name, () => m.config!(g));
     try {
       m.load(g, deps);
+      // Register config contribution only after load() succeeds so a broken
+      // module never renders dead rows in /config.
+      if (m.config) configContribs.set(m.name, () => m.config!(g));
     } catch (err) {
       console.error(`ceulen: module ${m.name} failed to load: ${err instanceof Error ? err.message : err}`);
     }

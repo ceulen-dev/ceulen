@@ -183,10 +183,11 @@ export function applyHeaderCapArgs(args: unknown[]): unknown[] {
   return args;
 }
 
-let headerCapPatched = false;
+const HEADER_CAP_PATCHED_SYM = Symbol.for("ceulen.web.headerCapPatched");
 function patchHeaderCap(): void {
-  if (headerCapPatched) return;
-  headerCapPatched = true;
+  const g = globalThis as Record<symbol, boolean | undefined>;
+  if (g[HEADER_CAP_PATCHED_SYM]) return;
+  g[HEADER_CAP_PATCHED_SYM] = true;
   for (const mod of [http, https]) {
     const real = mod.request as unknown as (...args: unknown[]) => unknown;
     const patched = function (this: unknown, ...args: unknown[]) {

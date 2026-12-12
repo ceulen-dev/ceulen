@@ -76,7 +76,7 @@ The non-negotiables a preset/system must define before any screen is written:
 ```bash
 npx @google/design.md lint DESIGN.md
 ```
-This validates token references, contrast, section order, and structure as structured JSON. pi-ux **orchestrates** `@google/design.md` via shell-out — it is NOT a runtime dependency (pi-ux stays zero-dep).
+This validates token references, contrast, section order, and structure as structured JSON. The `ux` module **orchestrates** `@google/design.md` via shell-out — it is NOT a runtime dependency (zero-dep).
 
 ### Step 1 — The 5-field brief (one per screen)
 All five are required. If you can't produce inventory + states with confidence, the work is under-specified — more generation will mostly manufacture cleanup debt.
@@ -127,7 +127,7 @@ biggest quality lever for flash-tier models. Skipping it is a gate failure
 even when `ux_audit` passes. (Text-only models, or genuinely no capture path
 → skip; the deterministic gates are the whole loop.)
 
-1. **Reference-first.** If the task gives a URL or screenshot as the design target, capture it with `web_screenshot` (pi-web 0.6.2+ returns the PNG inline) BEFORE generating. Every visual judgment is made against that reference.
+1. **Reference-first.** If the task gives a URL or screenshot as the design target, capture it with `web_screenshot` (returns the PNG inline) BEFORE generating. Every visual judgment is made against that reference.
 2. **Inspect your own build.** Serve the UI (dev server or `python3 -m http.server`), then capture and LOOK — default: local headless Chrome + `read` (renders inline; commands in the `ux-capture` skill); alternative: `web_screenshot` at a daemon-reachable address (full playbook in `ux-capture`).
 3. **The LOOK checklist** — at the **brief's target viewport** (mobile briefs: capture at exactly 390 wide; never widen the capture to make a problem invisible — that is cheating the loop). Fix every failure in one batch, re-capture, repeat (2-loop convergence trigger, then move on):
    - **Squint test:** three distinguishable levels of hierarchy? Does the eye land first where it should?
@@ -136,7 +136,7 @@ even when `ux_audit` passes. (Text-only models, or genuinely no capture path
    - **Timidity:** cover the logo — could this page belong to anyone? Then amplify the display scale or the signature; the direction is not coming through.
    - **Type & overflow at target width:** display sizes actually large? measure comfortable? **any horizontal scroll, cut-off text, or squeezed badges at the target width?** orphans, cramped labels?
    - **Mood:** is the palette's temperature visible at a glance, or is it generic white+blue?
-4. **Interact & verify** — a screenshot proves looks, not behavior. Drive the page with `web_interact` (pi-web ≥0.16.0): click the primary CTA, submit the form, toggle a control, and read back state — steps stop at the first failure with the reason. Trusted CDP clicks grant user activation, so clipboard/login flows behave for real.
+4. **Interact & verify** — a screenshot proves looks, not behavior. Drive the page with `web_interact`: click the primary CTA, submit the form, toggle a control, and read back state — steps stop at the first failure with the reason. Trusted CDP clicks grant user activation, so clipboard/login flows behave for real.
 5. **Visibility baseline.** Judge at what a viewer sees at 1×–3×. Nothing sub-visible can fail, and nothing sub-visible may be produced — no ±1px claims, no per-pixel diffs, no instrument-read values on either side.
 6. **Gates stay final.** `ux_audit` (Step 5) remains the blocking authority; vision settles only what looking can settle.
 

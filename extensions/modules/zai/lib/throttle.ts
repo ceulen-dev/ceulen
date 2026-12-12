@@ -40,7 +40,7 @@
 
 import { mkdir, open, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { agentDirs } from "../../../lib/registry.js";
+import { agentDirs } from "../../../lib/settings-io.js";
 import { isZaiAnthropicProvider } from "./anthropic.js";
 
 export const MIN_INTERVAL_ENV = "ZAI_ANTHROPIC_MIN_INTERVAL_MS";

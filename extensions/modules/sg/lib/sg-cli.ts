@@ -6,6 +6,8 @@
 // live gh bug, same fix).
 
 import { spawn, spawnSync } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import path from "node:path";
 
 /** Deadline for one sg invocation. */
 export const SG_TIMEOUT_MS = 30_000;
@@ -37,23 +39,42 @@ export interface SgRunner {
 
 let availableCache: string | null | undefined;
 
+function binaryOnPath(bin: string): boolean {
+  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const exts = process.platform === "win32"
+    ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, bin + ext);
+      try {
+        if (!statSync(candidate).isFile()) continue;
+        accessSync(candidate, constants.X_OK);
+        return true;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * Resolve the sg binary: `ast-grep` first (the maintained name; `sg` prints a
- * deprecation warning to stderr on every call), falling back to `sg`. Cached.
- * Null when neither is installed (module registration is fail-open on this).
+ * Resolve the sg binary: `ast-grep` first (fast zero-spawn PATH check), falling
+ * back to `sg` only if `sg --version` confirms it is ast-grep (avoids matching
+ * Linux shadow-utils `/usr/bin/sg` switch-group).
  */
 export function sgBinary(): string | null {
   if (availableCache !== undefined) return availableCache;
   availableCache = null;
-  for (const bin of ["ast-grep", "sg"]) {
-    try {
-      const probe = spawnSync(bin, ["--version"], { stdio: "ignore", timeout: 10_000 });
-      if (!probe.error && probe.status === 0) {
-        availableCache = bin;
-        break;
-      }
-    } catch {
-      // try the next candidate
+  if (binaryOnPath("ast-grep")) {
+    availableCache = "ast-grep";
+    return availableCache;
+  }
+  if (binaryOnPath("sg")) {
+    const res = spawnSync("sg", ["--version"], { encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "pipe"] });
+    if (res.status === 0 && /ast-grep/i.test(`${res.stdout || ""}${res.stderr || ""}`)) {
+      availableCache = "sg";
     }
   }
   return availableCache;

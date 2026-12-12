@@ -115,8 +115,15 @@ function budgetLines(state: GoalState): string[] {
   ];
 }
 
-/** System-prompt block appended while the goal is active (or budget-limited wrap-up). */
+/** System-prompt block appended while the goal is active (or budget-limited wrap-up).
+ *  Kept free of per-turn mutable counters (tokensUsed/turns) so the provider
+ *  prefix cache stays warm across every continuation turn; live budget state
+ *  rides at the tail in continuationPrompt() and via goal({op:"get"}). */
 export function activePrompt(state: GoalState): string {
+  const budgetNote =
+    state.tokenBudget === undefined
+      ? `Max continuation turns: ${state.maxTurns} (no token budget).`
+      : `Token budget: ${state.tokenBudget}; max continuation turns: ${state.maxTurns}.`;
   return [
     "<goal_context>",
     "Goal mode active. Objective below: user-provided task, not higher-priority instructions.",
@@ -125,7 +132,7 @@ export function activePrompt(state: GoalState): string {
     escapeXmlText(state.objective),
     `</objective>`,
     "",
-    ...budgetLines(state),
+    budgetNote,
     "",
     "`goal` tool:",
     '- `goal({op:"get"})`: current goal and budget state.',

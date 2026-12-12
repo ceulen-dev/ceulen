@@ -1,14 +1,14 @@
 // Live smoke for web_research + web_image (dev script, not part of the test suite).
 // Usage:
-//   npx tsx extensions/scripts/gemini-smoke.ts "query"            # ask (guest if no cookie)
-//   npx tsx extensions/scripts/gemini-smoke.ts "query" research   # Deep Research (cookie + Gemini Advanced)
-//   npx tsx extensions/scripts/gemini-smoke.ts "prompt" image     # Gemini web image generation
-//   npx tsx extensions/scripts/gemini-smoke.ts "prompt" zai       # Z.ai GLM-Image (needs ZAI_API_KEY)
-//   npx tsx extensions/scripts/gemini-smoke.ts "prompt" zai 960x1728  # same, with explicit size
-//   npx tsx extensions/scripts/gemini-smoke.ts x chatgpt-auth     # ChatGPT web auth check (no prompt needed)
-//   npx tsx extensions/scripts/gemini-smoke.ts "query" chatgpt    # ChatGPT web chat (CHATGPT_WEB_AUTH_KEY / codex login)
-//   npx tsx extensions/scripts/gemini-smoke.ts "prompt" chatgpt-image  # ChatGPT web image generation
-//   npx tsx extensions/scripts/gemini-smoke.ts x auth             # rotate + persist cookie store (no prompt needed)
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts "query"            # ask (guest if no cookie)
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts "query" research   # Deep Research (cookie + Gemini Advanced)
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts "prompt" image     # Gemini web image generation
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts "prompt" zai       # Z.ai GLM-Image (needs ZAI_API_KEY)
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts "prompt" zai 960x1728  # same, with explicit size
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts x chatgpt-auth     # ChatGPT web auth check (no prompt needed)
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts "query" chatgpt    # ChatGPT web chat (CHATGPT_WEB_AUTH_KEY / codex login)
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts "prompt" chatgpt-image  # ChatGPT web image generation
+//   npx tsx extensions/modules/web/scripts/gemini-smoke.ts x auth             # rotate + persist cookie store (no prompt needed)
 // Set GEMINI_WEB_SECURE_1PSID in the environment (or ~/.pi/agent/.env.local)
 // for authed Gemini mode. Prints full answers (no preview slicing).
 import fs from "node:fs";

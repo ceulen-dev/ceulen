@@ -9,27 +9,27 @@ import ponytailExtension from "../index.ts";
 /* Untyped harness stub: only the API surface the module actually touches.
  * (Kept loose on purpose — pi's SDK types require a full context object.) */
 function createPiHarness() {
-  const events = new Map();
-  const commands = new Map();
-  const appendedEntries = [];
-  const sentUserMessages = [];
+  const events = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const appendedEntries: Array<{ customType: string; data: any }> = [];
+  const sentUserMessages: Array<{ text: string; options: any }> = [];
 
   const pi = {
-    on(eventName, handler) {
+    on(eventName: string, handler: any) {
       events.set(eventName, handler);
     },
-    registerCommand(name, options) {
+    registerCommand(name: string, options: any) {
       commands.set(name, options);
     },
-    appendEntry(customType, data) {
+    appendEntry(customType: string, data: any) {
       appendedEntries.push({ customType, data });
     },
-    sendUserMessage(text, options) {
+    sendUserMessage(text: string, options?: any) {
       sentUserMessages.push({ text, options });
     },
   };
 
-  ponytailExtension(pi);
+  ponytailExtension(pi as never);
   return { events, commands, appendedEntries, sentUserMessages };
 }
 
@@ -42,7 +42,7 @@ function createCommandContext(overrides = {}) {
   };
 }
 
-function withTempConfig(fn) {
+function withTempConfig(fn: () => void | Promise<void>): Promise<void> {
   const tempConfigHome = mkdtempSync(join(tmpdir(), "ponytail-test-"));
   const previousXdg = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = tempConfigHome;
@@ -140,10 +140,10 @@ test("tool_call creates instructions when the caller sent none", async () => wit
   const ctx = createCommandContext();
   await events.get("session_start")({ reason: "startup" }, ctx);
 
-  const input = { agent: "scout", task: "Recon" };
+  const input: { agent: string; task: string; instructions?: string } = { agent: "scout", task: "Recon" };
   await events.get("tool_call")({ toolName: "subagent", input }, ctx);
 
-  assert.ok(input.instructions.startsWith("PONYTAIL MODE ACTIVE"));
+  assert.ok(input.instructions?.startsWith("PONYTAIL MODE ACTIVE"));
 }));
 
 test("tool_call injection is idempotent only when the marker leads", async () => withTempConfig(async () => {
@@ -174,7 +174,7 @@ test("tool_call skips injection in review mode", async () => withTempConfig(asyn
   });
   await events.get("session_start")({ reason: "resume" }, ctx);
 
-  const input = { agent: "worker", task: "Implement x" };
+  const input: { agent: string; task: string; instructions?: string } = { agent: "worker", task: "Implement x" };
   await events.get("tool_call")({ toolName: "subagent", input }, ctx);
 
   assert.equal(input.instructions, undefined, "review mode must not inject the build ladder");
@@ -229,12 +229,12 @@ test("before_agent_start skips a leading marker but injects past an incidental m
 
 test("bare /ponytail handler reports status with a re-activation hint", async () => withTempConfig(async () => {
   const { commands } = createPiHarness();
-  const noted = [];
-  const ctx = createCommandContext({ ui: { notify: (msg) => noted.push(String(msg)) } });
+  const noted: string[] = [];
+  const ctx = createCommandContext({ ui: { notify: (msg: unknown) => noted.push(String(msg)) } });
 
   await commands.get("ponytail").handler("", ctx);
 
-  const status = noted.at(-1);
+  const status = noted.at(-1)!;
   assert.match(status, /current \w+/);
   assert.match(status, /default \w+/);
   assert.match(status, /\/ponytail <mode>/);
@@ -268,20 +268,20 @@ test("tool_call skips other tools, off mode, and disabled scope", async () => wi
     await events.get("session_start")({ reason: "startup" }, ctx);
 
     // Other tools untouched.
-    const bashInput = { command: "ls" };
+    const bashInput: { command: string; instructions?: string } = { command: "ls" };
     await events.get("tool_call")({ toolName: "bash", input: bashInput }, ctx);
     assert.equal(bashInput.instructions, undefined);
 
     // Scope off.
     process.env.PONYTAIL_SUBAGENT_SCOPE = "off";
-    const scopedInput = { task: "Do it" };
+    const scopedInput: { task: string; instructions?: string } = { task: "Do it" };
     await events.get("tool_call")({ toolName: "subagent", input: scopedInput }, ctx);
     assert.equal(scopedInput.instructions, undefined);
     delete process.env.PONYTAIL_SUBAGENT_SCOPE;
 
     // Mode off.
     await events.get("input")({ text: "stop ponytail" }, ctx);
-    const offInput = { task: "Do it" };
+    const offInput: { task: string; instructions?: string } = { task: "Do it" };
     await events.get("tool_call")({ toolName: "subagent", input: offInput }, ctx);
     assert.equal(offInput.instructions, undefined);
   } finally {

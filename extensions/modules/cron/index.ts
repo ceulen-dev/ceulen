@@ -22,11 +22,11 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { mkdirSync, readFileSync, appendFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import os from "node:os";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { skillsRoot } from "../../lib/skill-path.js";
 import { childFactoryDepth, isChildSession } from "../../lib/child-session.js";
+import { agentDirs } from "../../lib/settings-io.js";
 import { nextFires, validateSchedule } from "./lib/schedule.ts";
 import {
   addJob,
@@ -66,8 +66,7 @@ export interface CronSettings {
  * settings.json in an untrusted checkout cannot re-enable the scheduler or
  * shrink tickMs (same pattern as pi-references/pi-permission/pi-router). */
 export function readCronSettings(cwd = process.cwd(), { project = true } = {}): CronSettings {
-  const home = os.homedir();
-  const dirs = [...(project ? [join(cwd, ".pi")] : []), process.env.PI_CODING_AGENT_DIR || join(home, ".pi", "agent"), join(home, ".pi", "agents")];
+  const dirs = [...(project ? [join(cwd, ".pi")] : []), ...agentDirs()];
   for (const dir of dirs) {
     try {
       const v = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"))?.cron;
@@ -160,7 +159,7 @@ export function renderExport(jobs: CronJob[], logsDir: string): string {
     const pin = `${j.model ? ` --model ${cronEscape(shellQuote(j.model))}` : ""}${j.thinking ? ` --thinking ${cronEscape(shellQuote(j.thinking))}` : ""}`;
     lines.push(`# job: ${j.name}`);
     lines.push(
-      `${j.schedule} cd ${cronEscape(shellQuote(j.cwd))} && pi -p --no-session${pin} ${cronEscape(shellQuote(j.prompt))} >> ${cronEscape(shellQuote(join(logsDir, `${j.name}.log`)))} 2>&1`,
+      `${j.schedule} cd ${cronEscape(shellQuote(j.cwd))} && pi -p --no-session${pin} -- ${cronEscape(shellQuote(j.prompt))} >> ${cronEscape(shellQuote(join(logsDir, `${j.name}.log`)))} 2>&1`,
     );
   }
   if (!jobs.some((j) => j.enabled)) lines.push("# (no enabled jobs)");
@@ -223,6 +222,8 @@ export interface HeadlessDeps {
   timeoutMs?: number;
   /** Grace between SIGTERM and SIGKILL. Default 5s. */
   escalateMs?: number;
+  /** Optional tracker for live headless child processes (cleaned up on shutdown). */
+  activeChildren?: Set<ReturnType<typeof spawn>>;
 }
 
 /**
@@ -230,19 +231,21 @@ export interface HeadlessDeps {
  * run): output is logged and the result is delivered back as a follow-up.
  */
 export function runHeadless(job: CronJob, deps: HeadlessDeps): void {
-  const { spawnFn, send, state, logsDir, jobsDir } = deps;
+  const { spawnFn, send, state, logsDir, jobsDir, activeChildren } = deps;
   const logPath = join(logsDir, `${job.name}-${new Date().toISOString().replace(/[:.]/g, "-")}.log`);
   let out = "";
   let done = false;
+  let child: ReturnType<typeof spawn> | undefined;
   const finish = (code: number | null, errMsg?: string) => {
     if (done) return;
     done = true;
     clearTimeout(killer);
     if (escalate) clearTimeout(escalate);
+    if (child) activeChildren?.delete(child);
     try {
       mkdirSync(logsDir, { recursive: true });
       // 0600: run logs carry full prompts (F12); mode applies on create.
-      appendFileSync(logPath, out + (errMsg ? `\n[error] ${errMsg}\n` : ""));
+      appendFileSync(logPath, out + (errMsg ? `\n[error] ${errMsg}\n` : ""), { mode: 0o600 });
     } catch {
       // log write is best-effort
     }
@@ -277,13 +280,13 @@ export function runHeadless(job: CronJob, deps: HeadlessDeps): void {
     timeoutMs,
   );
   killer.unref?.();
-  let child: ReturnType<typeof spawn>;
   try {
-    child = spawnFn("pi", [...headlessArgs(job), job.prompt], {
+    child = spawnFn("pi", [...headlessArgs(job), "--", job.prompt], {
       cwd: job.cwd,
       stdio: ["ignore", "pipe", "pipe"],
       env: childEnv(),
     });
+    activeChildren?.add(child);
   } catch (err) {
     clearTimeout(killer);
     finish(null, String(err));
@@ -529,10 +532,11 @@ export default function cronExtension(pi: ExtensionAPI) {
   }));
 
   const send = pi.sendMessage.bind(pi);
+  const activeChildren = new Set<ReturnType<typeof spawn>>();
 
   function fire(job: CronJob): void {
     if (isPinned(job)) {
-      runHeadless(job, { spawnFn: spawn, send, state, logsDir: join(dir, "logs"), jobsDir: dir, timeoutMs: settings.timeoutMs });
+      runHeadless(job, { spawnFn: spawn, send, state, logsDir: join(dir, "logs"), jobsDir: dir, timeoutMs: settings.timeoutMs, activeChildren });
     } else {
       // ponytail: unpinned fires execute in THIS session — a session whose cwd
       // differs from job.cwd would run the prompt against the wrong project.
@@ -553,9 +557,18 @@ export default function cronExtension(pi: ExtensionAPI) {
     tickOnce({ dir, enabled: settings.enabled, fire });
   }
 
+  function disarmTimer(): void {
+    if (timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  }
+
   function armTimer(): void {
     if (childMode) return;
-    if (timer) clearInterval(timer);
+    disarmTimer();
+    // Skip arming the periodic timer when disabled or when no jobs exist.
+    if (!settings.enabled || loadJobs(dir).length === 0) return;
     timer = setInterval(tick, settings.tickMs);
     timer.unref?.();
   }
@@ -570,7 +583,20 @@ export default function cronExtension(pi: ExtensionAPI) {
       settings,
       readCronSettings(ctx?.cwd, { project: ctx?.isProjectTrusted?.() === true }),
     );
-    armTimer(); // pick up a changed tickMs
+    armTimer(); // pick up a changed tickMs or newly enabled jobs
+  });
+
+  pi.on("session_shutdown", (_event, ctx) => {
+    if (isChildFactory || isChildSession(ctx.sessionManager)) return;
+    disarmTimer();
+    for (const child of activeChildren) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        /* best-effort */
+      }
+    }
+    activeChildren.clear();
   });
 
   // (No agent_settled handling — the loop guard is purely time-based.)
@@ -617,7 +643,7 @@ export default function cronExtension(pi: ExtensionAPI) {
       // logs shares `name` with remove/run
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      return runCronAction({
+      const res = runCronAction({
         dir,
         state,
         childMode,
@@ -635,6 +661,11 @@ export default function cronExtension(pi: ExtensionAPI) {
         },
         cwd: ctx.cwd,
       });
+      // Re-sync the scheduler timer whenever jobs are added/removed/toggled.
+      if (!isChildFactory && ["add", "remove", "enable", "disable"].includes((params as { action: string }).action)) {
+        armTimer();
+      }
+      return res;
     },
   });
 

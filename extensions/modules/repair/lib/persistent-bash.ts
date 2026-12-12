@@ -200,7 +200,18 @@ function feed(shell: PersistentShell, chunk: string): void {
   }
   active.carry += chunk;
   const nl = active.carry.lastIndexOf("\n");
-  if (nl < 0) return;
+  if (nl < 0) {
+    // Bound carry for massive newline-free output (flush safe prefix while
+    // retaining enough tail bytes to recognize a split marker).
+    const maxCarry = 64 * 1024;
+    const keepTail = active.marker.length + 16;
+    if (active.carry.length > maxCarry) {
+      const flushLen = active.carry.length - keepTail;
+      active.onData(Buffer.from(active.carry.slice(0, flushLen), "utf8"));
+      active.carry = active.carry.slice(flushLen);
+    }
+    return;
+  }
   const complete = active.carry.slice(0, nl + 1);
   active.carry = active.carry.slice(nl + 1);
 

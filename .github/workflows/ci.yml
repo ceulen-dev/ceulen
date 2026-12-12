@@ -5,14 +5,45 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22
+          - os: ubuntu-latest
+            node: 24
+          - os: macos-latest
+            node: 24
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-      - run: npm install
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Verify npm pack excludes test files
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: |
+          tarlist=$(npm pack --dry-run --json)
+          node -e '
+            const files = JSON.parse(process.argv[1])[0].files.map((f) => f.path);
+            const bad = files.filter((p) => /(?:^|\/)test\/|\.test\.(?:ts|js|sh)$/.test(p));
+            if (bad.length) {
+              console.error("Unexpected test files in tarball:", bad.slice(0, 10));
+              process.exit(1);
+            }
+            console.log(`npm pack payload OK: ${files.length} files`);
+          ' "$tarlist"

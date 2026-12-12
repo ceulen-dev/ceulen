@@ -1,5 +1,5 @@
-// Canonical path helper for the two featuruses that compare a user-supplied
-// path against a git-resolved root (/diff, /review, /rewind).
+// Canonical path helper for features that compare a user-supplied path
+// against a git/workspace root (/diff, /review, /rewind, permission, sg).
 //
 // WHY THIS EXISTS: `git rev-parse --show-toplevel` prints the RESOLVED path,
 // but `ctx.cwd` may be reached through a symlinked ancestor — on macOS every
@@ -8,6 +8,7 @@
 // silently disables a feature. Canonicalize BOTH sides; a failure falls back
 // to the input so a missing path degrades instead of throwing.
 
+import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 
@@ -58,9 +59,27 @@ export async function canonicalPathLoose(target: string): Promise<string> {
   }
 }
 
+/** Synchronous sibling of canonicalPathLoose for sync gates (permission, sg). */
+export function canonicalPathLooseSync(target: string): string {
+  const absolute = path.resolve(target);
+  const missing: string[] = [];
+  let current = absolute;
+  for (;;) {
+    try {
+      const resolved = fs.realpathSync(current);
+      return missing.length === 0 ? resolved : path.join(resolved, ...missing.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return absolute;
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 /** True when `child` is `parent` or lives inside it. Both must already be
  *  canonical (see canonicalPath). */
 export function isInside(parent: string, child: string): boolean {
   const rel = path.relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }

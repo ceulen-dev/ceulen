@@ -17,7 +17,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { row, toInt, type PanelGroup } from "../../lib/panel.js";
 import type { ModuleConfig } from "../../lib/registry.js";
-import { isProjectTrusted } from "../../lib/registry.js";
+import { isProjectTrusted } from "../../lib/settings-io.js";
 import {
   buildA2ASettingsPatch,
   loadConfig,
@@ -388,20 +388,20 @@ export function a2aConfig(pi: ExtensionAPI): ModuleConfig {
         editedGatewayKeys,
       });
       // SECRETS DIVERSION: gateway tokens never persist in settings.json.
-      // Tokens the user actually edited → .env.local (0600, ingested at
-      // startup, env wins at read time); the loader's per-key env fallback
-      // (config.ts) resolves them at read time. The settings patch keeps
-      // every non-secret field (URL, name, heartbeat, enabled).
+      // Tokens the user actually edited — OR newly added via "+ Add gateway" —
+      // divert to .env.local (0600) FIRST, before settings.json is written, so
+      // a crash/error between writes can never lose a token.
+      const beforeGateways = before.discovery.gateways ?? {};
       const secretEnvs: Record<string, string> = {};
-      const diverted = (patch: (a2a: any) => any): (a2a: any) => any => (a2a: any) => {
-        const out = patch(a2a);
+      const collectAndScrub = (a2a: any): any => {
+        const out = builtPatch(a2a);
         if (out?.discovery && typeof out.discovery === "object") {
-          const scrub = (entry: Record<string, any>, key: string | null, editedToken: boolean, editedUpstream: boolean) => {
-            if (editedToken && entry.token) {
+          const scrub = (entry: Record<string, any>, key: string | null, shouldDivertToken: boolean, shouldDivertUpstream: boolean) => {
+            if (shouldDivertToken && entry.token) {
               secretEnvs[key ? gatewayTokenEnv(key, "token") : "A2A_GATEWAY_TOKEN"] = String(entry.token);
               entry.token = "";
             }
-            if (editedUpstream && entry.upstreamToken) {
+            if (shouldDivertUpstream && entry.upstreamToken) {
               secretEnvs[key ? gatewayTokenEnv(key, "upstreamToken") : "A2A_GATEWAY_UPSTREAM_TOKEN"] = String(entry.upstreamToken);
               entry.upstreamToken = undefined;
             }
@@ -412,18 +412,27 @@ export function a2aConfig(pi: ExtensionAPI): ModuleConfig {
           if (out.discovery.gateways && typeof out.discovery.gateways === "object") {
             for (const [k, entry] of Object.entries(out.discovery.gateways as Record<string, any>)) {
               if (entry && typeof entry === "object") {
-                scrub(entry, k, editedGatewayKeys.has(`gw.${k}.token`), editedGatewayKeys.has(`gw.${k}.upstreamToken`));
+                const isNew = !(k in beforeGateways);
+                scrub(
+                  entry,
+                  k,
+                  isNew || editedGatewayKeys.has(`gw.${k}.token`),
+                  isNew || editedGatewayKeys.has(`gw.${k}.upstreamToken`),
+                );
               }
             }
           }
         }
         return out;
       };
+      // Dry-run against a throwaway copy to collect secrets BEFORE writing
+      // .env.local, then write settings.json with tokens scrubbed.
+      collectAndScrub({});
+      const savedSecrets = Object.keys(secretEnvs).length > 0 ? writeSecretEnvs(secretEnvs) : [];
       const written = writeSettingsA2A({
         cwd: ctx.cwd,
-        patch: diverted(builtPatch),
+        patch: collectAndScrub,
       });
-      const savedSecrets = Object.keys(secretEnvs).length > 0 ? writeSecretEnvs(secretEnvs) : [];
 
       // Live apply — config is read per call; no /reload needed.
       setConfigOverrides({

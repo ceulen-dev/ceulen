@@ -17,6 +17,7 @@ import type {
 import fs from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
+import { childFactoryDepth, isChildSession } from "../../lib/child-session.js";
 import { MuninClient, type MuninAction } from "./lib/sdk/index.js";
 import {
   formatCapabilities,
@@ -669,6 +670,12 @@ function sourceLabel(source: string, cfg: MuninResolvedConfig): string {
 
 export { MUNIN_PROTOCOL_HEADER };
 
+/** Live-sync hook called by configPanel.ts after saving Munin settings. */
+let muninSyncCallback: ((ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">) => void) | undefined;
+export function notifyMuninConfigSaved(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">): void {
+  muninSyncCallback?.(ctx);
+}
+
 export default function muninExtension(pi: ExtensionAPI) {
   // Skill ships in-package (../../../skills/munin, 3 levels up from the module
   // dir) and is contributed through resources_discover — NOT via the
@@ -730,6 +737,38 @@ export default function muninExtension(pi: ExtensionAPI) {
       systemPrompt: `${MUNIN_PROTOCOL_HEADER}\n\n---\n\n${event.systemPrompt}`,
     };
   });
+
+  // Dynamically deactivate the 3 direct munin_* tools when Munin is not
+  // configured for this workspace (~733 standing tokens/request saved), and
+  // re-activate them live when /config saves Munin settings.
+  const DIRECT_MUNIN_TOOLS = ["munin_search", "munin_get", "munin_store"];
+  const syncMuninTools = (ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">): void => {
+    if (typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
+    let configured = false;
+    try {
+      getMuninConfig({}, ctx.cwd, ctx.isProjectTrusted?.() === true);
+      configured = true;
+    } catch {
+      configured = false;
+    }
+    const active = pi.getActiveTools();
+    if (configured) {
+      const missing = DIRECT_MUNIN_TOOLS.filter((t) => !active.includes(t));
+      if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+    } else {
+      const next = active.filter((t) => !DIRECT_MUNIN_TOOLS.includes(t));
+      if (next.length !== active.length) pi.setActiveTools(next);
+    }
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
+    syncMuninTools(ctx);
+  });
+
+  if (childFactoryDepth() === 0) {
+    muninSyncCallback = syncMuninTools;
+  }
 
   pi.on("tool_result", async (event) => {
     if (!event.toolName.startsWith("munin_") || !event.isError) return;

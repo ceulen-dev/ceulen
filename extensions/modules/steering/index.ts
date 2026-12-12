@@ -248,8 +248,13 @@ export default function steeringModule(pi: ExtensionAPI): void {
     const messageType = (event as { messageType?: string }).messageType;
     const isCustomRun = messageType === "custom";
 
+    // Merge built-in selectedTools with pi.getActiveTools() — Pi's
+    // systemPromptOptions.selectedTools omits extension-registered tools
+    // (apply_patch, fffind, serena_*).
     const selected = event.systemPromptOptions?.selectedTools;
-    const activeForHint = selected ?? pi.getActiveTools();
+    const activeForHint = selected?.length
+      ? [...new Set([...selected, ...pi.getActiveTools()])]
+      : pi.getActiveTools();
     const hidden = event.systemPromptOptions?.hiddenTools;
     const directTools = hidden?.length ? activeForHint.filter((name) => !hidden.includes(name)) : activeForHint;
 

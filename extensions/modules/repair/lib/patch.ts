@@ -30,8 +30,8 @@
  * header), the duplicate is collapsed automatically.
  */
 
-import { readFile, writeFile, unlink } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { mkdir, readFile, writeFile, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { generateUnifiedPatch, withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { nearestBlock } from "./edit-repair.js";
 
@@ -448,8 +448,11 @@ export async function applyPatchToFiles(parsed: ParsedPatch, cwd: string): Promi
         if (op.movePath && op.movePath !== op.path) {
           if ((await readOptional(destAbs)) !== undefined) throw new Error(`Cannot rename onto existing file: ${op.movePath}`);
           const outContent = bom + restoreLineEndings(afterContent, ending);
-          await unlink(abs);
+          // Write destination BEFORE unlinking source so a failed write/mkdir
+          // never destroys the original file.
+          await mkdir(dirname(destAbs), { recursive: true });
           await writeFile(destAbs, outContent, "utf-8");
+          await unlink(abs);
         } else {
           const outContent = bom + restoreLineEndings(afterContent, ending);
           await writeFile(abs, outContent, "utf-8");

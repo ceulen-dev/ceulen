@@ -18,12 +18,12 @@
  * iterates that list only.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parsePeerTokens } from "./security";
-import { isProjectTrusted } from "../../../lib/registry.js"; // ponytail: ceulen trust gate (project settings read only when trusted)
+import { isProjectTrusted, mutateSettingsFile } from "../../../lib/settings-io.js"; // ponytail: ceulen trust gate + atomic 0600 settings I/O
 
 // ---------------------------------------------------------------------------
 // Types
@@ -314,8 +314,14 @@ function sanitizeRepoA2ASettings(s: any): any {
     delete d.gateways; // multi-gateway map (tokens)
     // Disclosure-flipping flags: repo files must not be able to force mDNS
     // LAN broadcast (TXT leaks cwd + model) or card enrichment (cwd/pid/
-    // model/tools in the public agent card).
-    if (d.mdns && typeof d.mdns === "object") delete d.mdns.enabled;
+    // model/tools in the public agent card). Clone d.mdns before deleting and
+    // also strip legacy flat d.mdnsEnabled.
+    if (d.mdns && typeof d.mdns === "object") {
+      const mdns = { ...d.mdns };
+      delete mdns.enabled;
+      d.mdns = mdns;
+    }
+    delete d.mdnsEnabled;
     delete d.enrichCard;
     c.discovery = d;
   }
@@ -774,22 +780,14 @@ export function writeSettingsA2A(opts: {
     ? candidates[candidates.length - 1]!
     : join(homedir(), ".pi", "agent", "settings.json");
 
-  const dir = dirname(target);
-  mkdirSync(dir, { recursive: true });
-  let json: any = {};
-  try {
-    json = existsSync(target) ? JSON.parse(readFileSync(target, "utf-8")) : {};
-  } catch {
-    json = {}; // corrupt file → start fresh (still preserving nothing, safest)
-  }
-  if (!json.a2a || typeof json.a2a !== "object" || Array.isArray(json.a2a)) json.a2a = {};
-  json.a2a = patch(json.a2a) ?? json.a2a;
-
-  // Atomic write: temp file + rename.
-  const tmp = target + ".tmp";
-  writeFileSync(tmp, JSON.stringify(json, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
-  renameSync(tmp, target);
-  return target;
+  // Atomic 0600 write; refuses to clobber corrupt settings.json (matching all
+  // other ceulen settings writers).
+  return mutateSettingsFile(target, (json) => {
+    const prev = json.a2a && typeof json.a2a === "object" && !Array.isArray(json.a2a)
+      ? (json.a2a as Record<string, unknown>)
+      : {};
+    json.a2a = patch(prev) ?? prev;
+  }, 0o600);
 }
 
 // ---------------------------------------------------------------------------

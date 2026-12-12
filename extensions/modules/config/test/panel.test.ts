@@ -188,11 +188,19 @@ describe("config module", () => {
     } as never;
     const factories = new Map<string, () => never>([
       [
-
         "router",
         () => ({
           groups: () => [
             { key: "router", label: "Router", tab: "Providers", rows: [{ key: "router.baseUrl", label: "Base URL", kind: "string", value: "" }] },
+          ],
+          save: async () => {},
+        }) as never,
+      ],
+      [
+        "ponytail",
+        () => ({
+          groups: () => [
+            { key: "ponytail", label: "Ponytail", tab: "Tasks", rows: [{ key: "ponytail.defaultMode", label: "Default mode", kind: "string", value: "full" }] },
           ],
           save: async () => {},
         }) as never,
@@ -276,6 +284,40 @@ describe("config module", () => {
     assert.ok(text.includes("factory boom"), "underlying factory message shown");
     assert.ok(text.includes("[Appearance]"), "pi settings still present");
     assert.ok(text.includes("[Providers]") && text.includes("Router"), "healthy module still present");
+  });
+
+  it("invokes contribution factories freshly on EVERY /config open (never frozen at load time)", async () => {
+    let handler: ((args: string, ctx: never) => Promise<void>) | undefined;
+    const pi = {
+      registerCommand: (_name: string, opts: { handler: typeof handler }) => { handler = opts.handler; },
+    } as never;
+    let factoryCalls = 0;
+    const factories = new Map<string, () => never>([
+      [
+        "router",
+        () => {
+          factoryCalls += 1;
+          const callNum = factoryCalls;
+          return {
+            groups: () => [
+              { key: "router", label: "Router", tab: "Providers", rows: [{ key: "router.baseUrl", label: "Base URL", kind: "string", value: `http://v${callNum}` }] },
+            ],
+            save: async () => {},
+          } as never;
+        },
+      ],
+    ]);
+    const { default: configModule } = await import("../index.js");
+    configModule(pi, { configContribs: factories } as never);
+    assert.equal(factoryCalls, 0, "factory must not run at module load time");
+    const first = ctxStub();
+    await (handler as never as (a: string, c: unknown) => Promise<void>)("show", first.ctx);
+    assert.equal(factoryCalls, 1);
+    assert.ok(first.notes.join("\n").includes("http://v1"));
+    const second = ctxStub();
+    await (handler as never as (a: string, c: unknown) => Promise<void>)("show", second.ctx);
+    assert.equal(factoryCalls, 2);
+    assert.ok(second.notes.join("\n").includes("http://v2"));
   });
 });
 

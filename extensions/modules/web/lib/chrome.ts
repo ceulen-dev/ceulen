@@ -79,7 +79,7 @@ export function isLocalUrl(raw: string): boolean {
   if (u.protocol === "file:") return true;
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host === "::1") return true;
+  if (host === "::1" || host === "::" || host === "0:0:0:0:0:0:0:0" || host === "0:0:0:0:0:0:0:1") return true;
   if (host.includes(":")) {
     // IPv4-mapped IPv6 is its embedded IPv4 — loopback/link-local/private
     // mapped forms must not slip past the SSRF guard. new URL canonicalizes
@@ -226,18 +226,23 @@ function runChrome(
     // don't require a clean Chrome exit (some versions hang after writing,
     // e.g. fresh --user-data-dir on macOS).
     fileTimer = setInterval(() => {
-      if (!existsSync(outPath)) return;
-      const size = statSync(outPath).size;
-      if (size > 0 && size === lastSize) {
-        if (++stablePolls >= 2) {
-          child.kill("SIGKILL");
-          finish();
+      try {
+        if (!existsSync(outPath)) return;
+        const size = statSync(outPath).size;
+        if (size > 0 && size === lastSize) {
+          if (++stablePolls >= 2) {
+            child.kill("SIGKILL");
+            finish();
+          }
+        } else {
+          stablePolls = 0;
+          lastSize = size;
         }
-      } else {
-        stablePolls = 0;
-        lastSize = size;
+      } catch {
+        // File disappeared mid-poll; keep waiting until Chrome exits or times out.
       }
     }, 250);
+    fileTimer.unref?.();
   });
 }
 
@@ -251,6 +256,23 @@ export function assertCaptureUrl(url: string): void {
   // keeps strings like "--proxy-server=http://evil" from parsing as switches.
   if (!/^https?:\/\//i.test(url) && !/^file:\/\//i.test(url)) {
     throw new Error(`Invalid capture URL (${url.slice(0, 80)}): must be http://, https://, or file://`);
+  }
+  // Block cloud metadata endpoints even for local headless Chrome captures.
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      host === "169.254.169.254" ||
+      host === "169.254.170.2" ||
+      host === "::ffff:169.254.169.254" ||
+      host === "::ffff:a9fe:a9fe" ||
+      host === "fd00:ec2::254" ||
+      host === "metadata.google.internal" ||
+      host === "metadata.goog"
+    ) {
+      throw new Error(`Capture URL host is a blocked metadata endpoint: ${host}`);
+    }
+  } catch (e) {
+    if (e instanceof Error && e.message.includes("blocked metadata")) throw e;
   }
 }
 

@@ -183,9 +183,14 @@ test("writeSecretEnvs: upsert + create + onlyAbsent semantics, 0600", () => {
     // Newline-bearing values are rejected, not written corrupt.
     writeSecretEnvs({ BAD: "line1\nline2" }, { agentDir: dir });
     assert.doesNotMatch(fs.readFileSync(path.join(dir, ".env.local"), "utf8"), /BAD=/);
+    // Dollar sequences ($&, $$) must not be interpreted by String.prototype.replace.
+    writeSecretEnvs({ DOLLAR: "first" }, { agentDir: dir });
+    writeSecretEnvs({ DOLLAR: "p$$w$&rd$'end" }, { agentDir: dir });
+    assert.equal(readSecretEnvs(dir).DOLLAR, "p$$w$&rd$'end");
   } finally {
     delete process.env.NEW;
     delete process.env.FRESH;
+    delete process.env.DOLLAR;
     fs.rmSync(dir, { recursive: true, force: true });
     delete process.env.PI_CODING_AGENT_DIR;
   }

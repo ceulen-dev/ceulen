@@ -572,8 +572,9 @@ export class GatewayUpstream {
     this.beatFails = 0;
     this.backoffUntil = 0;
     const ok = await this.register(url);
+    if (this.stopped) return false;
     if (ok) this.openChannel(url);
-    if (!this.timer) {
+    if (!this.timer && !this.stopped) {
       const intervalMs = Math.max(15, this.cfg.heartbeatSec ?? 60) * 1000;
       this.timer = setInterval(() => {
         void this.maybeBeat(url);
@@ -763,7 +764,11 @@ export class ChannelClient {
     if (this.stopped || this.sharedEpoch.value !== this.epoch) return false;
     const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
     if (attempt === 0 && why) this.log(`[a2a-gateway:${this.label}] channel dropped, reconnecting: ${String(why)}`);
-    await new Promise((r) => setTimeout(r, delay));
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, delay);
+      t.unref?.();
+    });
+    if (this.stopped || this.sharedEpoch.value !== this.epoch) return false;
     return this.connect(attempt + 1);
   }
 
@@ -772,11 +777,17 @@ export class ChannelClient {
   private async readStream(body: ReadableStream<Uint8Array>): Promise<void> {
     const reader = body.getReader();
     const dec = new TextDecoder();
+    const MAX_SSE_BUF = MAX_B64 + 64 * 1024;
     let buf = "";
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return;
       buf += dec.decode(value, { stream: true });
+      if (buf.length > MAX_SSE_BUF) {
+        this.log(`[a2a-gateway:${this.label}] SSE buffer exceeded ${MAX_SSE_BUF} chars — closing stream`);
+        await reader.cancel().catch(() => {});
+        return;
+      }
       // Normalize CRLF → LF so \n\n framing works for both line endings.
       buf = buf.replace(/\r\n/g, "\n");
       let idx: number;
@@ -809,6 +820,16 @@ export class ChannelClient {
     } catch {
       return; // malformed envelope — drop
     }
+    if (
+      !env ||
+      typeof env !== "object" ||
+      typeof env.path !== "string" ||
+      typeof env.method !== "string" ||
+      typeof env.body_b64 !== "string"
+    ) {
+      this.log(`[a2a-gateway:${this.label}] dropped malformed envelope`);
+      return;
+    }
     // Oversized envelope guard BEFORE decode (OOM protection).
     if (env.body_b64.length > MAX_B64) {
       this.log(`[a2a-gateway:${this.label}] dropped oversized envelope (${env.body_b64.length} b64 chars)`);
@@ -816,21 +837,31 @@ export class ChannelClient {
     }
     const p = this.dispatch(env);
     this.inflight.add(p);
-    void p.finally(() => this.inflight.delete(p));
+    void p
+      .catch((e) => {
+        this.log(`[a2a-gateway:${this.label}] channel dispatch error: ${e instanceof Error ? e.message : e}`);
+      })
+      .finally(() => this.inflight.delete(p));
   }
 
   /** Forward one envelope to the local server and post the answer back. */
   private async dispatch(env: ChannelEnvelope): Promise<void> {
-    // Path must stay inside the local origin — reject traversal outright.
-    if (!env.path.startsWith("/") || env.path.includes("..")) {
-      this.log(`[a2a-gateway:${this.label}] dropped envelope with unsafe path: ${env.path}`);
-      return;
-    }
-    const binary = Uint8Array.from(atob(env.body_b64), (c) => c.charCodeAt(0));
-    const qs = env.query ? `?${env.query}` : "";
-    const headers: Record<string, string> = { ...env.headers };
-    if (this.cfg.localToken) headers.authorization = `Bearer ${this.cfg.localToken}`;
     try {
+      // Path must stay inside the local origin — reject traversal outright.
+      if (!env.path.startsWith("/") || env.path.includes("..")) {
+        this.log(`[a2a-gateway:${this.label}] dropped envelope with unsafe path: ${env.path}`);
+        return;
+      }
+      const binary = Uint8Array.from(atob(env.body_b64), (c) => c.charCodeAt(0));
+      const qs = env.query ? `?${env.query}` : "";
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(env.headers ?? {})) {
+        const lk = k.toLowerCase();
+        // Strip case-insensitive auth/host/identity headers before injecting localToken.
+        if (lk === "authorization" || lk === "host" || lk === "x-a2a-identity") continue;
+        headers[k] = v;
+      }
+      if (this.cfg.localToken) headers.authorization = `Bearer ${this.cfg.localToken}`;
       const res = await fetch(this.localBase.replace(/\/+$/, "") + env.path + qs, {
         method: env.method,
         headers,

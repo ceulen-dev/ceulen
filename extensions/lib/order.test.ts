@@ -31,6 +31,7 @@ describe("before_agent_start registration order (steering contract)", () => {
   it("no module registering before_agent_start loads after steering", async () => {
     const { MODULES } = await import("./registry.js");
     const registrations: { module: string; event: string }[] = [];
+    const registeredTools = new Map<string, Set<string>>();
     const failures: string[] = [];
 
     const makePi = (mod: string) =>
@@ -38,6 +39,14 @@ describe("before_agent_start registration order (steering contract)", () => {
         get(_t, prop: string) {
           if (prop === "on") {
             return (event: string) => { registrations.push({ module: mod, event }); };
+          }
+          if (prop === "registerTool") {
+            return (tool: { name?: string }) => {
+              if (!tool?.name) return;
+              const set = registeredTools.get(mod) ?? new Set<string>();
+              set.add(tool.name);
+              registeredTools.set(mod, set);
+            };
           }
           if (prop === "then") return undefined; // not a thenable
           return () => undefined; // no-op every other load-time pi call
@@ -53,6 +62,24 @@ describe("before_agent_start registration order (steering contract)", () => {
         failures.push(`${m.name}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+
+    // Verify deferredTools entries match real registerTool() calls for every
+    // module that registers tools at load time (fff registers in session_start;
+    // sg only registers when ast-grep/sg binary is installed on PATH).
+    const deferredMismatches: string[] = [];
+    for (const m of MODULES) {
+      if (!m.deferredTools?.length) continue;
+      if (m.name === "fff" || m.name === "sg") continue;
+      const seen = registeredTools.get(m.name) ?? new Set<string>();
+      for (const name of m.deferredTools) {
+        if (!seen.has(name)) deferredMismatches.push(`${m.name}:${name}`);
+      }
+    }
+    assert.deepEqual(
+      deferredMismatches,
+      [],
+      `deferredTools names not registered at load time: ${deferredMismatches.join(", ")}`,
+    );
 
     const at = MODULES.findIndex((m) => m.name === "steering");
     const rewroteAfter = registrations.filter(

@@ -3,8 +3,9 @@
 // trusted-cwd .env files into process.env before module handlers run; config
 // now also reads settings.json layers (project trust-gated) with env winning.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { atomicWriteJson } from "../../../lib/settings-io.js";
 import {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
@@ -74,10 +75,7 @@ export function writeMuninSection(patch: { apiKey?: string; project?: string; ba
     }
   }
   settings.munin = munin;
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  atomicWriteJson(file, settings, 0o600);
 }
 
 /** Project settings file for `cwd` — the /config save target. */

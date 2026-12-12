@@ -36,7 +36,7 @@ export interface DrResult {
 /** Injectable transport: GET/POST returning the full (already buffered) body. */
 export type DrHttp = (
   url: string,
-  opts: { method: "GET" | "POST"; headers: Record<string, string>; body?: string },
+  opts: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<{ status: number; headers: { get(name: string): string | null; "set-cookie"?: string[] }; buf: Buffer }>;
 
 export interface DrOptions {
@@ -65,19 +65,49 @@ export function chromeHeaders(extra: Record<string, string> = {}): Record<string
   };
 }
 
-/** Default transport: node:https with redirect-following (max 5) + cookie-jar accumulation over the base cookie. */
+const MAX_DR_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MiB cap
+
+function isGoogleHttpsUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    return u.protocol === "https:" && (host === "google.com" || host.endsWith(".google.com"));
+  } catch {
+    return false;
+  }
+}
+
+/** Default transport: node:https with redirect-following (max 5, pinned to https://*.google.com) + cookie-jar accumulation over the base cookie. */
 export function defaultHttp(): DrHttp {
   return async (url, opts) => {
     const { rest, jar } = extractCookieJar(opts.headers);
     let current = url;
     for (let hop = 0; hop < 5; hop++) {
+      if (!isGoogleHttpsUrl(current)) {
+        throw new Error(`Refusing to send Gemini cookies outside https://*.google.com: ${current}`);
+      }
+      if (opts.signal?.aborted) {
+        throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error("aborted");
+      }
       const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
       const res = await new Promise<{ status: number; headers: import("node:http").IncomingHttpHeaders; buf: Buffer }>((resolve, reject) => {
         const req = https.request(new URL(current), { method: opts.method, headers: { ...rest, Cookie: cookie }, maxHeaderSize: 256 * 1024 }, (r) => {
           const chunks: Buffer[] = [];
-          r.on("data", (c: Buffer) => chunks.push(c));
+          let total = 0;
+          r.on("data", (c: Buffer) => {
+            total += c.length;
+            if (total > MAX_DR_RESPONSE_BYTES) {
+              req.destroy(new Error(`Gemini response exceeded ${MAX_DR_RESPONSE_BYTES} bytes`));
+              return;
+            }
+            chunks.push(c);
+          });
           r.on("end", () => resolve({ status: r.statusCode ?? 0, headers: r.headers, buf: Buffer.concat(chunks) }));
+          r.on("error", reject);
         });
+        const onAbort = () => req.destroy(opts.signal?.reason instanceof Error ? opts.signal.reason : new Error("aborted"));
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+        req.on("close", () => opts.signal?.removeEventListener("abort", onAbort));
         req.on("error", reject);
         req.setTimeout(120_000, () => req.destroy(new Error("timeout")));
         if (opts.body) req.write(opts.body);

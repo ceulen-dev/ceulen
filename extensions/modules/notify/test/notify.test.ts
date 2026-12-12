@@ -29,11 +29,11 @@ describe("buildDarwinArgs", () => {
 });
 
 describe("buildNotifySendArgs", () => {
-  it("uses -a Pi and passes title then message", () => {
-    assert.deepEqual(buildNotifySendArgs("pi", "done", false), ["-a", "Pi", "pi", "done"]);
+  it("uses -a Pi with -- terminator before title and message", () => {
+    assert.deepEqual(buildNotifySendArgs("pi", "done", false), ["-a", "Pi", "--", "pi", "done"]);
   });
   it("ignores sound (no portable flag)", () => {
-    assert.deepEqual(buildNotifySendArgs("pi", "done", true), ["-a", "Pi", "pi", "done"]);
+    assert.deepEqual(buildNotifySendArgs("pi", "done", true), ["-a", "Pi", "--", "pi", "done"]);
   });
 });
 

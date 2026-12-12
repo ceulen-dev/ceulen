@@ -1,3 +1,23 @@
+## 0.36.0 — 2026-12-12
+
+**Security hardening, standing-context reduction, startup speedups, and cleaner packaging across the bundle.**
+
+- **Lower standing context & faster startup**:
+  - `ux` is now opt-in (`defaultMode: "off"`) and non-core (disableable via `ceulen.disabled`), saving ~5.7K standing tokens/turn on non-UI sessions.
+  - `web_screenshot` and `web_interact` moved to `deferredTools` (loaded on demand via `tool_search`).
+  - Situational direct tools (`herdr`, `munin_search`/`munin_get`/`munin_store`, `write_plan`, `goal`) dynamically deactivate when idle/unconfigured and re-activate live when entered or configured.
+  - `/config` panel contributions now load lazily on panel open (not at startup or in child sessions), so Esc discards uncommitted edits cleanly and startup skips 21 sync config loads.
+  - Backgrounded `fff`'s 15s initial scan and `rtk`'s availability probe; replaced synchronous `gh`/`ast-grep` `--version` startup spawns with fast PATH file checks (with Linux `/usr/bin/sg` disambiguation).
+  - Removed per-turn mutable budget lines from `/goal`'s system prompt to keep provider prompt caches warm.
+- **Security & reliability hardening**:
+  - Unified `extensions/lib/settings-io.ts` (symlink-safe fail-closed `isProjectTrusted`, `0o600` atomic writes, corrupt-JSON write refusal) and `extensions/lib/tool-tiers.ts` (closing `READ_ONLY_TOOLS` / `DENIED_CHILD_TOOLS` drift between `plan` and `subagent`).
+  - Hardened `permission` (canonicalized symlink containment + macOS symlink-prefix matching, `apply_patch` / `str_replace_editor` / `shell` coverage, explicit `deny`/`external_directory` enforcement during plan mode), `plan` shell gate (chained redirects, case-sensitive `git -c` vs `-C`, `fd -x`/`rg --pre`/`tar --checkpoint-action` confirmation), `sg` workspace containment, `a2a` (redirect auth stripping, IPv6 `[::]` fix, principal-keyed rate limiting, secret-first saves), `web` (cloud metadata SSRF blocks, 10 MiB body caps, Google redirect pinning), `repair` (crash-safe rename ordering, bounded carry buffer), `env.ts` (`$&`/`$$` replacement fix, crash-safe secret migration), and subprocess flags/timeouts across `cron`, `notify`, `gh`, and `serena`.
+  - Added `isChildSession` / `childFactoryDepth` guards across `plan`, `advisor`, `rtk`, `a2a`, `fff`, `zai`, `web`, and bundle `session_start`, and fixed timer/listener/process-group leaks across `router`, `usage`, `web`, `rules`, and `subagent`.
+- **Architecture, CI, packaging & docs**:
+  - Replaced shallow API spread wrappers with prototype-safe `Proxy` wrappers in `extensions/index.ts`; fixed `/ceulen` active/deferred counts for disabled or unknown modules.
+  - Extracted `usage/lib/context-panel.ts`, `fff/lib/helpers.ts`, `subagent/commands/review.ts`, and `extensions/lib/router-endpoint.ts`; broke all circular imports of `registry.ts` from modules.
+  - Added auto-discovering `scripts/run-tests.mjs` (180 test files), fixed strict-mode TS across all test suites (zero `tsconfig.json` excludes), hardened `ci.yml` & `publish.yml`, excluded tests/dev scripts/`UPSTREAM` from npm tarballs (618 → 425 files, 8.38 → 5.89 MiB unpacked), slimmed `AGENTS.md` (128 KB → 9.8 KB) with extended docs in `docs/`, and synced `README.md` and skills.
+
 ## 0.35.2 — 2026-12-05
 
 - Support Pi 1.8.0 in both peer dependency ranges.

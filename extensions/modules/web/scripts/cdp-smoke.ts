@@ -1,5 +1,5 @@
 // Live smoke test for lib/cdp.ts (web_interact + honest mobile capture).
-// Run against real Chrome: `npx tsx extensions/scripts/cdp-smoke.ts`
+// Run against real Chrome: `npx tsx extensions/modules/web/scripts/cdp-smoke.ts`
 // Verifies: DevTools launch, trusted click (user activation → execCommand
 // copy works), typing + Enter submit, wait_for, evaluate unwrap, viewport
 // emulation at 390px (probe scrollWidth === 390), reduced-motion emulation,
@@ -18,7 +18,7 @@ function fail(msg: string): never {
 }
 
 async function main() {
-  const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "test", "unit", "fixtures", "interaction.html");
+  const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "test", "fixtures", "interaction.html");
   if (!existsSync(fixture)) fail(`fixture missing: ${fixture}`);
   const url = `file://${fixture}`;
 

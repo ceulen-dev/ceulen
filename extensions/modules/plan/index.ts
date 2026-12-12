@@ -57,8 +57,9 @@ import { getClassifierSettings } from "../classifier/lib/settings.js";
 // Sandbox semantics live in ONE place: the subagent module resolves agent
 // frontmatter (user + project + bundled). discoverAgents is a pure fs loader,
 // independent of whether the subagent module itself is enabled.
-import { discoverAgents } from "../subagent/lib/agents.js";
-import { setPlanActive } from "../../lib/plan-bridge.ts";
+import { BUNDLED_AGENTS_DIR, discoverAgents } from "../subagent/lib/agents.js";
+import { setPlanActive } from "../../lib/plan-bridge.js";
+import { childFactoryDepth, isChildSession } from "../../lib/child-session.js";
 
 export const PLAN_STATUS_KEY = "ceulen-plan";
 export const PLAN_ENTRY_TYPE = "ceulen-plan";
@@ -344,15 +345,16 @@ export default function planModule(pi: ExtensionAPI): void {
 
   // ── Tool set ────────────────────────────────────────────────
 
-  /** Enter plan mode: keep active read tools, add the plan tools, strip mutators. */
+  /** Enter plan mode: snapshot non-plan tools, add plan tools, strip mutators. */
   function enablePlanTools(): void {
-    const baseline = [...new Set([...(toolsBeforePlan ?? pi.getActiveTools()), ...planToolsAvailable()])];
-    toolsBeforePlan = baseline;
-    pi.setActiveTools(baseline.filter((t) => !BLOCKED_TOOLS.has(t)));
+    const saved = toolsBeforePlan ?? pi.getActiveTools().filter((t) => t !== PLAN_TOOL);
+    toolsBeforePlan = saved;
+    const planActive = [...new Set([...saved, ...planToolsAvailable()])].filter((t) => !BLOCKED_TOOLS.has(t));
+    pi.setActiveTools(planActive);
   }
 
   function restoreTools(): void {
-    if (toolsBeforePlan) pi.setActiveTools(toolsBeforePlan);
+    if (toolsBeforePlan) pi.setActiveTools(toolsBeforePlan.filter((t) => t !== PLAN_TOOL));
     toolsBeforePlan = undefined;
   }
 
@@ -746,7 +748,7 @@ export default function planModule(pi: ExtensionAPI): void {
    *  namesake is read-only while the tool runs the full-write bundled one). */
   function subagentsReadOnly(names: string[], cwd: string, scope: "user" | "project" | "both"): boolean {
     try {
-      const { agents } = discoverAgents(cwd, scope, path.resolve(import.meta.dirname, "../subagent/agents"));
+      const { agents } = discoverAgents(cwd, scope, BUNDLED_AGENTS_DIR);
       return names.length > 0 && names.every((name) => agents.find((a) => a.name === name)?.sandbox === "read-only");
     } catch {
       return false; // fail closed → confirm tier
@@ -942,29 +944,32 @@ export default function planModule(pi: ExtensionAPI): void {
   // ── Events ──────────────────────────────────────────────────
 
   pi.on("session_start", async (event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     sessionAllows.clear();
     answeredAsks = [];
     asksSinceToolCall = 0;
     refreshSettings(ctx);
     setPlanRegistry(ctx.modelRegistry);
-    void (diffDriverProbe = probeDiffDrivers(ctx.cwd)); // F13: bash branch awaits this before classifying
-    diffDriverProbe = probeDiffDrivers(ctx.cwd);
+    diffDriverProbe = probeDiffDrivers(ctx.cwd); // F13: bash branch awaits this before classifying
     restoreStateFromBranch(ctx);
 
-    // The plan tools must always be visible (unless per-tool kill-switched).
+    // Ask tool stays visible; write_plan is activated when entering plan mode.
     const active = pi.getActiveTools();
-    const additions = planToolsAvailable().filter((t) => !active.includes(t));
+    const additions = [ASK_USER_QUESTION_TOOL].filter((t) => !active.includes(t));
     if (additions.length) pi.setActiveTools([...active, ...additions]);
 
     if (event.reason === "startup" && pi.getFlag("plan") === true) planModeEnabled = true;
     if (planModeEnabled) {
       enablePlanTools();
       await applyPlanModeConfig(ctx);
+    } else if (active.includes(PLAN_TOOL)) {
+      pi.setActiveTools(pi.getActiveTools().filter((t) => t !== PLAN_TOOL));
     }
     updateStatus(ctx);
   });
 
   pi.on("session_tree", async (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     const previousToolsBeforePlan = toolsBeforePlan;
     const wasPlan = planModeEnabled;
     const preModel = prePlanModel;
@@ -980,7 +985,7 @@ export default function planModule(pi: ExtensionAPI): void {
       enablePlanTools();
       await applyPlanModeConfig(ctx);
     } else {
-      if (previousToolsBeforePlan) pi.setActiveTools(previousToolsBeforePlan);
+      if (previousToolsBeforePlan) pi.setActiveTools(previousToolsBeforePlan.filter((t) => t !== PLAN_TOOL));
       toolsBeforePlan = undefined;
       if (wasPlan) {
         prePlanModel = preModel;
@@ -993,6 +998,7 @@ export default function planModule(pi: ExtensionAPI): void {
   });
 
   pi.on("model_select", async (event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     if (applyingStoredModel || event.source === "restore") return;
     setPlanRegistry(ctx.modelRegistry);
     updateStatus(ctx);
@@ -1078,9 +1084,10 @@ export default function planModule(pi: ExtensionAPI): void {
     if (!planModeEnabled) return;
     refreshSettings(ctx);
     const base = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
-    const relativePlan = lastPlanPath
-      ? relativeToCwd(ctx.cwd, lastPlanPath)
-      : `${expandPlansDir(settings.plansDir)}/<timestamp>-<title>.md`;
+    // Keep the system prompt path template static across turns so the first
+    // write_plan call doesn't bust the provider prefix cache (write_plan's
+    // tool result already reports the concrete saved path).
+    const relativePlan = `${expandPlansDir(settings.plansDir)}/<timestamp>-<title>.md`;
     return {
       systemPrompt: base + buildPlanModePrompt({
         plansDir: expandPlansDir(settings.plansDir),
@@ -1118,7 +1125,7 @@ export default function planModule(pi: ExtensionAPI): void {
     read: () => readPlanSettings({ cwd: liveCwd, isProjectTrusted: () => liveTrusted }),
     apply: (next) => { settings = next; },
   };
-  setPlanBridge(bridge);
+  if (childFactoryDepth() === 0) setPlanBridge(bridge);
 }
 
 // Config contribution factory (registry wires it).

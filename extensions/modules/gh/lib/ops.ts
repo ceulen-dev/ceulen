@@ -366,6 +366,8 @@ export function formatRepoView(data: GhRepoViewData, input: { repo?: string; bra
 export async function executeRepoView(gh: GhRunner, cwd: string, params: GhParams, signal?: AbortSignal): Promise<string> {
   const repo = normalizeOptionalString(params.repo);
   const branch = normalizeOptionalString(params.branch);
+  if (repo?.startsWith("-")) throw new Error(`Invalid repo (cannot start with '-'): ${repo}`);
+  if (branch?.startsWith("-")) throw new Error(`Invalid branch (cannot start with '-'): ${branch}`);
   const args = ["repo", "view"];
   if (repo) args.push(repo);
   if (branch) args.push("--branch", branch);
@@ -533,7 +535,9 @@ export function formatPrView(data: GhPrViewData, input: { pr?: string }): string
 
 export async function executePrView(gh: GhRunner, cwd: string, params: GhParams, signal?: AbortSignal): Promise<string> {
   const pr = requireNonEmpty(params.pr, "pr");
+  if (pr.startsWith("-")) throw new Error(`Invalid pr (cannot start with '-'): ${pr}`);
   let repo = normalizeOptionalString(params.repo);
+  if (repo?.startsWith("-")) throw new Error(`Invalid repo (cannot start with '-'): ${repo}`);
   // A full PR URL embeds the repo — prefer it, pass the URL as the identifier.
   const urlMatch = /^https:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(pr);
   if (urlMatch) {
@@ -553,7 +557,9 @@ export async function executePrView(gh: GhRunner, cwd: string, params: GhParams,
 
 export async function executePrDiff(gh: GhRunner, cwd: string, params: GhParams, signal?: AbortSignal): Promise<string> {
   const pr = requireNonEmpty(params.pr, "pr");
+  if (pr.startsWith("-")) throw new Error(`Invalid pr (cannot start with '-'): ${pr}`);
   let repo = normalizeOptionalString(params.repo);
+  if (repo?.startsWith("-")) throw new Error(`Invalid repo (cannot start with '-'): ${repo}`);
   const urlMatch = /^https:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(pr);
   if (urlMatch) repo = repo ?? formatRepoRef(urlMatch[1], urlMatch[2]);
   if (!repo) {

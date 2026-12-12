@@ -12,7 +12,8 @@
 //     "autoApprove": false         // approve a written plan and execute without a keypress
 //   }
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { atomicWriteJson } from "../../../lib/settings-io.js";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -127,10 +128,7 @@ export function writePlanSection(patch: Partial<PlanSettings>): string {
     s[key] = typeof value === "string" ? value.trim() : value;
   }
   settings.plan = s;
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  atomicWriteJson(file, settings, 0o600);
   return file;
 }
 

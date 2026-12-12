@@ -12,7 +12,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { agentDirs, isProjectTrusted } from "../../../lib/registry.js";
+import { agentDirs, atomicWriteJson, isProjectTrusted } from "../../../lib/settings-io.js";
 
 /** Env var → settings.json key inside the `web` section (path after "web."). */
 export const ENV_TO_SETTINGS_KEY: Record<string, string> = {
@@ -127,10 +127,7 @@ export function writeWebSection(patch: WebSettings, targetPath: string): void {
   pruneEmpty(web);
   if (Object.keys(web).length === 0) delete settings.web;
   else settings.web = web;
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tmp = targetPath + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
-  fs.renameSync(tmp, targetPath);
+  atomicWriteJson(targetPath, settings, 0o600);
 }
 
 /** Recursively drop empty nested objects (a fully-cleared section must be

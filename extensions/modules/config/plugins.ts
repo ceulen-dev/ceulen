@@ -23,7 +23,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { agentDirs, isProjectTrusted } from "../../lib/registry.js";
+import { agentDirs, isProjectTrusted } from "../../lib/settings-io.js";
 import { row, type PanelGroup } from "../../lib/panel.js";
 
 /** Pi's resource types (package-manager.js RESOURCE_TYPES). */

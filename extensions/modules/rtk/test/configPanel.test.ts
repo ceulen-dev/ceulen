@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { buildRtkGroups, rtkConfig } from "../configPanel.js";
 import { readRtkSettings } from "../lib/settings.js";
 
@@ -14,6 +14,10 @@ let AGENT: string;
 beforeEach(() => {
   AGENT = mkdtempSync(join(tmpdir(), "ceulen-rtk-cfg-"));
   process.env.PI_CODING_AGENT_DIR = AGENT;
+});
+
+afterEach(() => {
+  if (AGENT) rmSync(AGENT, { recursive: true, force: true });
 });
 
 after(() => {

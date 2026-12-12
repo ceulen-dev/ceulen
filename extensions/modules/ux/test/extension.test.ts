@@ -17,30 +17,30 @@ import uxExtension, {
 /* Untyped harness stub: only the API surface the module actually touches.
  * (Kept loose on purpose — pi's SDK types require a full context object.) */
 function createPiHarness() {
-  const events = new Map();
-  const commands = new Map();
-  const tools = new Map();
-  const appendedEntries = [];
-  const discoverResults = [];
+  const events = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const tools = new Map<string, any>();
+  const appendedEntries: Array<{ customType: string; data: any }> = [];
+  const discoverResults: Array<() => any> = [];
 
   const pi = {
-    on(eventName, handler) {
+    on(eventName: string, handler: any) {
       if (eventName === "resources_discover") discoverResults.push(handler);
       events.set(eventName, handler);
     },
-    registerCommand(name, options) {
+    registerCommand(name: string, options: any) {
       commands.set(name, options);
     },
-    registerTool(definition) {
+    registerTool(definition: any) {
       tools.set(definition.name, definition);
     },
-    appendEntry(customType, data) {
+    appendEntry(customType: string, data: any) {
       appendedEntries.push({ customType, data });
     },
     sendUserMessage() {},
   };
 
-  uxExtension(pi);
+  uxExtension(pi as never);
   return { events, commands, tools, appendedEntries, discoverResults };
 }
 
@@ -53,7 +53,7 @@ function createCommandContext(overrides = {}) {
   };
 }
 
-function withTempConfig(fn) {
+function withTempConfig(fn: () => void | Promise<void>): Promise<void> {
   const tempConfigHome = mkdtempSync(join(tmpdir(), "ux-test-"));
   const previousXdg = process.env.XDG_CONFIG_HOME;
   const previousDefault = process.env.PI_UX_DEFAULT_MODE;
@@ -165,10 +165,11 @@ test("/ux updates session mode and injects instructions", async () => withTempCo
 }));
 
 test("before_agent_start guards missing event and missing systemPrompt", async () => withTempConfig(async () => {
-  const { events } = createPiHarness();
+  const { commands, events } = createPiHarness();
   const ctx = createCommandContext();
 
   await events.get("session_start")({ reason: "startup" }, ctx);
+  await commands.get("ux").handler("strict", ctx);
 
   for (const bad of [undefined, null]) {
     const r = await events.get("before_agent_start")(bad, ctx);
@@ -255,7 +256,7 @@ test("resources_discover contributes ONLY the 4 ux skill dirs", () => {
   const { discoverResults } = createPiHarness();
   assert.equal(discoverResults.length, 1);
   const result = discoverResults[0]();
-  const names = result.skillPaths.map((p) => p.split("/").filter(Boolean).pop());
+  const names = result.skillPaths.map((p: string) => p.split("/").filter(Boolean).pop());
   assert.deepEqual(names.sort(), ["ux-capture", "ux-design", "ux-presets", "ux-routing"]);
   for (const p of result.skillPaths) {
     assert.ok(p.includes("/skills/ux-"), "each path is its own skill dir under skills/");
@@ -275,7 +276,7 @@ test("config groups carry the ux.* rows over the Appearance tab", () => {
   assert.deepEqual(keys, ["ux.defaultMode", "ux.quietStartup"]);
   const mode = groups[0].rows[0];
   assert.deepEqual(mode.values, ["off", "lite", "strict"]);
-  assert.equal(mode.defaultValue, "strict");
+  assert.equal(mode.defaultValue, "off");
   const quiet = groups[0].rows[1];
   assert.equal(quiet.defaultValue, false);
 });
@@ -286,20 +287,20 @@ test("uxConfig save persists defaultMode + quietStartup to the pi-ux config file
   const contrib = uxConfig();
   const groups = contrib.groups();
   // Simulate the panel: mutate via the row setters, then save with owned keys.
-  groups[0].rows[0].set("off");
+  groups[0].rows[0].set("lite");
   groups[0].rows[1].set(true);
-  await contrib.save(new Set(["ux.defaultMode", "ux.quietStartup"]), { ui: { notify: (m) => (notified = m) } });
+  await contrib.save(new Set(["ux.defaultMode", "ux.quietStartup"]), { ui: { notify: (m: string) => (notified = m) } } as never);
 
-  const configPath = join(process.env.XDG_CONFIG_HOME, "pi-ux", "config.json");
+  const configPath = join(process.env.XDG_CONFIG_HOME!, "pi-ux", "config.json");
   assert.ok(existsSync(configPath));
-  assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")), { defaultMode: "off", quietStartup: true });
+  assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")), { defaultMode: "lite", quietStartup: true });
   assert.match(notified, /UX config saved/);
 }));
 
 test("uxConfig save no-ops without an owned key", async () => withTempConfig(async () => {
   const contrib = uxConfig();
-  const configPath = join(process.env.XDG_CONFIG_HOME, "pi-ux", "config.json");
-  await contrib.save(new Set(["router.baseUrl"]), { ui: { notify() {} } });
+  const configPath = join(process.env.XDG_CONFIG_HOME!, "pi-ux", "config.json");
+  await contrib.save(new Set(["router.baseUrl"]), { ui: { notify() {} } } as never);
   assert.equal(existsSync(configPath), false, "no config file written");
 }));
 
@@ -308,7 +309,7 @@ test("uxConfig save reports an env-shadowed default", async () => withTempConfig
   let notified = "";
   const contrib = uxConfig();
   contrib.groups()[0].rows[0].set("strict");
-  await contrib.save(new Set(["ux.defaultMode"]), { ui: { notify: (m) => (notified = m) } });
+  await contrib.save(new Set(["ux.defaultMode"]), { ui: { notify: (m: string) => (notified = m) } } as never);
   assert.match(notified, /PI_UX_DEFAULT_MODE env keeps the default at lite/);
 }));
 
@@ -337,7 +338,7 @@ test("resolveSessionMode prefers latest persisted session mode", () => {
 
 test("resolveSessionMode returns fallback when entries is not an array", () => {
   assert.equal(resolveSessionMode(null, "strict"), "strict");
-  assert.equal(resolveSessionMode("not an array"), "strict"); // DEFAULT_MODE fallback
+  assert.equal(resolveSessionMode("not an array"), "off"); // DEFAULT_MODE fallback
 });
 
 test("readDefaultMode and writeDefaultMode use XDG config path", () => {
@@ -349,7 +350,7 @@ test("readDefaultMode and writeDefaultMode use XDG config path", () => {
   delete process.env.PI_UX_DEFAULT_MODE;
 
   try {
-    assert.equal(readDefaultMode(), "strict");
+    assert.equal(readDefaultMode(), "off");
     assert.equal(writeDefaultMode("lite"), "lite");
     assert.equal(readDefaultMode(), "lite");
     assert.ok(existsSync(configPath));

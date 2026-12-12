@@ -80,6 +80,37 @@ export async function fetchReadableContent(
   }
 }
 
+const MAX_CONTENT_BYTES = 10 * 1024 * 1024; // 10 MiB hard cap against OOM
+
+async function readTextBounded(response: Response, maxBytes = MAX_CONTENT_BYTES): Promise<string> {
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(`Response body exceeded ${maxBytes} bytes`);
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Response body exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
+}
+
 async function readExtractResponse(
   response: Response,
   url: string,
@@ -91,11 +122,11 @@ async function readExtractResponse(
   // static extract failures were raw-text/JSON shapes.
   const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim();
   if ((contentType.startsWith("text/") && contentType !== "text/html" && contentType !== "text/xml") || contentType === "application/json") {
-    const body = await response.text();
+    const body = await readTextBounded(response);
     const markdown = contentType === "application/json" ? "```json\n" + body + "\n```" : body;
     return { title: "", markdown: markdown.slice(0, 20000) };
   }
-  const html = await response.text();
+  const html = await readTextBounded(response);
   const deps = loadReadableContentDependencies();
   const dom = new deps.JSDOM(html, { url });
   try {

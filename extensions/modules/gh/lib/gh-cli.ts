@@ -2,7 +2,9 @@
 // src/tools/gh-common.ts (lean) — the sanctioned `gh` CLI runner, repo-ref
 // normalization, and shared formatters. Zero deps: everything spawns `gh`.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import path from "node:path";
 
 /** Deadline for `gh` subprocesses (OMP GH_COMMAND_TIMEOUT_MS). */
 export const GH_TIMEOUT_MS = 5 * 60_000;
@@ -52,15 +54,30 @@ export interface GhRunner {
 
 let availableCache: boolean | undefined;
 
-/** True when the `gh` CLI is installed (cached after the first probe). */
+function binaryOnPath(bin: string): boolean {
+  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const exts = process.platform === "win32"
+    ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, bin + ext);
+      try {
+        if (!statSync(candidate).isFile()) continue;
+        accessSync(candidate, constants.X_OK);
+        return true;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return false;
+}
+
+/** True when the `gh` CLI is installed on PATH (cached; zero subprocess spawn). */
 export function ghAvailable(): boolean {
   if (availableCache === undefined) {
-    try {
-      const probe = spawnSync("gh", ["--version"], { stdio: "ignore", timeout: 10_000 });
-      availableCache = !probe.error && probe.status === 0;
-    } catch {
-      availableCache = false;
-    }
+    availableCache = binaryOnPath("gh");
   }
   return availableCache;
 }
@@ -190,13 +207,27 @@ export interface GhRepoRef {
   slug: string;
 }
 
-/** Split `[HOST/]OWNER/REPO`; anything with another shape is taken as a slug. */
+const SAFE_REPO_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+const SAFE_REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const SAFE_REPO_HOST_RE = /^[A-Za-z0-9.-]+(?::\d+)?$/;
+
+/** Split `[HOST/]OWNER/REPO` and reject path-traversal or flag-shaped strings. */
 export function parseRepoRef(repo: string): GhRepoRef {
-  const firstSlash = repo.indexOf("/");
-  if (firstSlash < 0) return { slug: repo };
-  const secondSlash = repo.indexOf("/", firstSlash + 1);
-  if (secondSlash < 0 || repo.includes("/", secondSlash + 1)) return { slug: repo };
-  return { host: repo.slice(0, firstSlash), slug: repo.slice(firstSlash + 1) };
+  const trimmed = repo.trim();
+  if (trimmed.startsWith("-") || trimmed.includes("..") || trimmed.includes("?") || trimmed.includes("#")) {
+    throw new Error(`Invalid repository reference: ${repo}`);
+  }
+  const parts = trimmed.split("/");
+  if (parts.length === 1 && SAFE_REPO_SEGMENT_RE.test(trimmed)) {
+    return { slug: trimmed };
+  }
+  if (parts.length === 2 && SAFE_REPO_SLUG_RE.test(trimmed)) {
+    return { slug: trimmed };
+  }
+  if (parts.length === 3 && SAFE_REPO_HOST_RE.test(parts[0]!) && SAFE_REPO_SLUG_RE.test(`${parts[1]}/${parts[2]}`)) {
+    return { host: parts[0], slug: `${parts[1]}/${parts[2]}` };
+  }
+  throw new Error(`Invalid repository reference (expected [HOST/]OWNER/REPO): ${repo}`);
 }
 
 /** Join a known host and `OWNER/REPO` into the form `--repo` accepts. */

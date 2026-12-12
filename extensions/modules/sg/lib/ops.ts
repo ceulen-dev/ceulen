@@ -7,7 +7,8 @@
 //   run -p PAT -r REW … (no -U) → per-file diff preview (dry-run).
 //   run -p PAT -r REW … -U      → writes files, prints NOTHING on success.
 
-import { isAbsolute as pathIsAbsolute, relative as relPath, resolve } from "node:path";
+import { resolve } from "node:path";
+import { canonicalPathLooseSync, isInside } from "../../../lib/real-path.js";
 
 export interface SgMatch {
   file: string;
@@ -55,8 +56,11 @@ export function buildRunArgs(opts: {
   for (const p of paths) {
     if (/^-/.test(p)) throw new Error(`path looks like a flag: ${p}`);
     if (opts.cwd) {
-      const rel = relPath(opts.cwd, resolve(opts.cwd, p));
-      if (rel.startsWith("..") || pathIsAbsolute(rel)) throw new Error(`path must be inside the workspace: ${p}`);
+      const canonRoot = canonicalPathLooseSync(opts.cwd);
+      const canonTarget = canonicalPathLooseSync(resolve(opts.cwd, p));
+      if (!isInside(canonRoot, canonTarget)) {
+        throw new Error(`path must be inside the workspace: ${p}`);
+      }
     }
   }
   args.push("--", ...paths);

@@ -28,7 +28,7 @@ const stubCtx = {
 
 test("message_end publishes tok/s to the shared rate store; session_start resets it", async () => {
   const pi = makePi() as { handlers: Record<string, (e: unknown, c: never) => Promise<void> | void> };
-  extension(pi);
+  extension(pi as never);
 
   await pi.handlers.session_start!({ reason: "new" }, stubCtx);
   assert.equal(getGenRate().tps, undefined, "fresh session starts with no rate");
@@ -46,7 +46,7 @@ test("message_end publishes tok/s to the shared rate store; session_start resets
 
 test("tok/s guards: sub-floor duration and aborted/errored streams publish nothing", async () => {
   const pi = makePi() as { handlers: Record<string, (e: unknown, c: never) => Promise<void> | void> };
-  extension(pi);
+  extension(pi as never);
 
   await pi.handlers.session_start!({ reason: "new" }, stubCtx);
   const usage = { output: 1000, reasoning: 0, cost: { total: 0 } };

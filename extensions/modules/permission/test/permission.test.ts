@@ -3,7 +3,7 @@
 // delta tests: plan-mode deferral via the shared plan-bridge flag.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, statSync, symlinkSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -745,15 +745,26 @@ test("win32 drive-letter absolute pattern matches the absolute subject (deny fir
 
 // ── ceulen delta: plan-mode deferral via the shared plan-bridge flag ──────
 
-test("plan mode active → permission has NO opinion (no prompt, no block)", async () => {
-  const pi = harness({ rules: { bash: { "*": "ask", "rm *": "deny" } } });
+test("plan mode active → ask rules defer to plan mode while explicit deny rules still enforce", async () => {
+  const pi = harness({
+    rules: {
+      bash: { "*": "ask", "rm *": "deny" },
+      read: { ".env*": "deny" },
+      external_directory: { "*": "deny" },
+    },
+  });
   const prev = isPlanActive();
   try {
     setPlanActive(true);
-    // Even an explicit DENY is deferred — plan mode owns gating while on.
-    assert.equal(await pi.handler({ toolName: "bash", input: { command: "rm x" } }, ctx()), undefined);
+    // Ask rules defer to plan mode (no double prompting).
     assert.equal(await pi.handler({ toolName: "bash", input: { command: "git status" } }, ctx({ selectChoice: "Deny" })), undefined);
-    // The doom-loop ring must not consume deferred calls either.
+    // Explicit deny and external_directory rules STILL enforce in plan mode.
+    const rmBlocked = (await pi.handler({ toolName: "bash", input: { command: "rm x" } }, ctx())) as { block: boolean };
+    assert.equal(rmBlocked.block, true, "explicit bash deny enforces in plan mode");
+    const envBlocked = (await pi.handler({ toolName: "read", input: { path: ".env.local" } }, ctx())) as { block: boolean };
+    assert.equal(envBlocked.block, true, "explicit read deny enforces in plan mode");
+    const extBlocked = (await pi.handler({ toolName: "read", input: { path: "/etc/passwd" } }, ctx())) as { block: boolean };
+    assert.equal(extBlocked.block, true, "external_directory deny enforces in plan mode");
     await pi.sessionStart({}, ctx());
   } finally {
     setPlanActive(prev);
@@ -818,4 +829,84 @@ test("shell action:start keys on permission.bash rules; deny blocks, ask shows t
   // non-start actions stay invisible to bash rules (no command to key on)
   const other = await pi.handler({ toolName: "shell", input: { action: "output", shellId: "s1" } }, ctx());
   assert.equal(other, undefined, "shell output/kill carry no command -> no opinion");
+});
+
+test("apply_patch and str_replace_editor enforce external_directory and edit/write deny rules", async () => {
+  const pi = harness({
+    rules: {
+      external_directory: { "*": "deny" },
+      edit: { ".env*": "deny" },
+    },
+  });
+  const extPatch = "*** Begin Patch\n*** Update File: /etc/hosts\n@@\n-a\n+b\n*** End Patch";
+  const extRes = (await pi.handler({ toolName: "apply_patch", input: { patch: extPatch } }, ctx())) as { block?: boolean };
+  assert.equal(extRes.block, true, "apply_patch external path must be blocked");
+
+  const envPatch = "*** Begin Patch\n*** Update File: .env.local\n@@\n-a\n+b\n*** End Patch";
+  const envRes = (await pi.handler({ toolName: "apply_patch", input: { patch: envPatch } }, ctx())) as { block?: boolean };
+  assert.equal(envRes.block, true, "apply_patch .env* path must honor edit deny");
+
+  const editorExt = (await pi.handler({ toolName: "str_replace_editor", input: { command: "view", path: "/etc/passwd" } }, ctx())) as { block?: boolean };
+  assert.equal(editorExt.block, true, "str_replace_editor external path must be blocked");
+
+  const editorEnv = (await pi.handler({ toolName: "str_replace_editor", input: { command: "str_replace", path: ".env.local" } }, ctx())) as { block?: boolean };
+  assert.equal(editorEnv.block, true, "str_replace_editor str_replace must honor edit deny");
+});
+
+test("isExternal blocks in-repo symlinks pointing outside cwd", () => {
+  const repo = mkdtempSync(join(tmpdir(), "perm-sym-repo-"));
+  const outside = mkdtempSync(join(tmpdir(), "perm-sym-out-"));
+  try {
+    symlinkSync(outside, join(repo, "escape"));
+    assert.equal(isExternal(join(repo, "escape", "secret.txt"), repo), true);
+    assert.equal(isExternal("escape/secret.txt", repo), true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("external_directory allow override honors relative paths and canonical targets", async () => {
+  const base = mkdtempSync(join(tmpdir(), "perm-ext-base-"));
+  const repo = join(base, "repo");
+  const allowedDir = join(base, "allowed");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(allowedDir, { recursive: true });
+  try {
+    const pi = harness({
+      rules: {
+        external_directory: { "*": "deny", [`${allowedDir}/**`]: "allow" },
+      },
+    });
+    const res = await pi.handler(
+      { toolName: "read", input: { path: "../allowed/ok.txt" } },
+      ctx({ cwd: repo }),
+    );
+    assert.equal(res, undefined, "relative path resolving into allowed external dir must pass");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("apply_patch ignores indented hunk lines and never lets file-0 session allow bypass file-1", async () => {
+  const pi = harness({
+    rules: {
+      external_directory: { "*": "deny" },
+      edit: { "*": "ask" },
+    },
+  });
+  // Indented hunk line mentioning *** Update File: /etc/passwd must not trip external_directory
+  const docPatch = "*** Begin Patch\n*** Update File: README.md\n@@\n *** Update File: /etc/passwd\n+note\n*** End Patch";
+  const cAllow = ctx({ selectChoice: "Allow once" });
+  assert.equal(await pi.handler({ toolName: "apply_patch", input: { patch: docPatch } }, cAllow), undefined);
+
+  // Session-allow safe.ts via edit, then send a multi-file patch touching safe.ts + secret.ts
+  const cSess = ctx({ selectChoice: "Allow for this session" });
+  assert.equal(await pi.handler({ toolName: "edit", input: { path: "safe.ts" } }, cSess), undefined);
+
+  const multiPatch = "*** Begin Patch\n*** Update File: safe.ts\n@@\n-a\n+b\n*** Update File: secret.ts\n@@\n-c\n+d\n*** End Patch";
+  const cDeny = ctx({ selectChoice: "Deny" });
+  const blocked = (await pi.handler({ toolName: "apply_patch", input: { patch: multiPatch } }, cDeny)) as { block?: boolean };
+  assert.equal(blocked?.block, true, "multi-file apply_patch must still ask for unapproved second file");
+  await pi.sessionStart({}, cDeny);
 });

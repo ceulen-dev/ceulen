@@ -307,7 +307,7 @@ export function loadRules(cwd = process.cwd(), userDir = defaultUserRulesDir(), 
   if (cache && cache.key === key && cache.sig === sig) return cache.model;
 
   const { model, imported } = buildModel(files, cwd);
-  const nextTracked = new Set([...tracked, ...imported]);
+  const nextTracked = new Set([...files, ...imported]);
   cache = { key, tracked: nextTracked, sig: signature(nextTracked), model };
   return model;
 }

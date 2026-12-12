@@ -5,28 +5,67 @@ on:
     types: [published]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # for npm provenance
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      # Publish gate: the release event fires on whatever main points at —
-      # verify the tagged tree BEFORE it reaches npm (advisor catch: publish.yml
-      # previously shipped on `npm publish` alone).
+          cache: npm
+      - name: Verify release tag matches package.json version
+        id: ver
+        run: |
+          pkg_ver=$(node -p 'require("./package.json").version')
+          echo "version=$pkg_ver" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+            if [ "$tag" != "v$pkg_ver" ]; then
+              echo "FAIL: release tag $tag != v$pkg_ver" >&2
+              exit 1
+            fi
+          fi
+      # Publish gate: verify the tagged tree BEFORE it reaches npm.
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm pack --dry-run
-      # --provenance is OPT-IN: id-token: write alone publishes nothing extra.
-      # Without this flag the package carries no attestation (verified: neither
-      # 0.28.2 nor 0.29.0 had one, and the provenance endpoint 404s).
+      - name: Verify tarball payload
+        run: |
+          tarlist=$(npm pack --dry-run --json)
+          node -e '
+            const files = JSON.parse(process.argv[1])[0].files.map((f) => f.path);
+            const bad = files.filter((p) => /(?:^|\/)test\/|\.test\.(?:ts|js|sh)$/.test(p));
+            if (bad.length) {
+              console.error("FAIL: test files in tarball:", bad.slice(0, 10));
+              process.exit(1);
+            }
+            console.log(`Tarball OK: ${files.length} files`);
+          ' "$tarlist"
       - run: npm publish --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_API_KEY }}
+
+  verify-published:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Wait for npm registry propagation
+        run: sleep 10
+      - name: Verify SLSA provenance attestation
+        run: sh scripts/verify-provenance.sh "${{ needs.publish.outputs.version }}"
+      - name: Smoke-install published tarball
+        run: sh scripts/smoke-install.sh "${{ needs.publish.outputs.version }}" --require extensions/index.ts --forbid extensions/lib/env.test.ts

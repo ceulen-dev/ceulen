@@ -184,10 +184,11 @@ export async function launchCdp(opts: { wsFactory?: WsFactory; devtoolsWaitMs?: 
   if (!chromePath) throw new Error("No local Chrome/Chromium found — install Chrome or set CHROME_PATH.");
   const dir = mkdtempSync(path.join(tmpdir(), "pi-web-cdp-"));
   const profile = path.join(dir, "profile");
+  const detached = process.platform !== "win32";
   const child = spawn(
     chromePath,
     ["--headless", "--no-first-run", "--disable-gpu", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"],
-    { stdio: ["ignore", "ignore", "ignore"] },
+    { stdio: ["ignore", "ignore", "ignore"], detached },
   );
   let done = false;
   const cleanup = () => {
@@ -195,11 +196,15 @@ export async function launchCdp(opts: { wsFactory?: WsFactory; devtoolsWaitMs?: 
     done = true;
     // ponytail: SIGKILL without waiting for a clean Chrome exit — some
     // versions hang after writing (fresh --user-data-dir on macOS).
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       try {
-        child.kill("SIGKILL");
+        if (detached && typeof child.pid === "number") {
+          process.kill(-child.pid, "SIGKILL");
+        } else {
+          child.kill("SIGKILL");
+        }
       } catch {
-        // already gone
+        try { child.kill("SIGKILL"); } catch { /* already gone */ }
       }
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -208,6 +213,7 @@ export async function launchCdp(opts: { wsFactory?: WsFactory; devtoolsWaitMs?: 
         // temp state is cleaned by the OS — never fail the call over it
       }
     }, 300);
+    timer.unref?.();
   };
   try {
     const wsUrl = await (async () => {
@@ -616,7 +622,23 @@ export async function runInteraction(opts: InteractionOpts): Promise<Interaction
       const url = frame.url;
       if (url && !url.startsWith("about:")) navigatedTo = url;
     });
-    if (opts.waitForSec) await new Promise((r) => setTimeout(r, Math.round(opts.waitForSec! * 1000)));
+    if (opts.waitForSec) {
+      await new Promise<void>((resolve, reject) => {
+        if (opts.signal?.aborted) {
+          reject(opts.signal.reason ?? new Error("Aborted"));
+          return;
+        }
+        const onWaitAbort = () => {
+          clearTimeout(timer);
+          reject(opts.signal?.reason ?? new Error("Aborted"));
+        };
+        const timer = setTimeout(() => {
+          opts.signal?.removeEventListener("abort", onWaitAbort);
+          resolve();
+        }, Math.round(opts.waitForSec! * 1000));
+        opts.signal?.addEventListener("abort", onWaitAbort, { once: true });
+      });
+    }
     if (opts.grant?.length) {
       await connection.send("Browser.grantPermissions", {
         permissions: opts.grant.map((p) => PERMISSION_ALIASES[p] ?? p),
@@ -690,6 +712,7 @@ export async function runInteraction(opts: InteractionOpts): Promise<Interaction
     };
   } finally {
     opts.signal?.removeEventListener("abort", onAbort);
+    browser.connection.close();
     browser.cleanup();
   }
 }

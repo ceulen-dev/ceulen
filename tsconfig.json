@@ -3,10 +3,7 @@
     "extensions/**/*.ts"
   ],
   "exclude": [
-    "node_modules",
-    "extensions/modules/usage/test",
-    "extensions/modules/ponytail/test",
-    "extensions/modules/ux/test"
+    "node_modules"
   ],
   "compilerOptions": {
     "target": "ES2022",

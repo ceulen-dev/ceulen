@@ -27,6 +27,7 @@ import { createGuard } from "./lib/emission-guard.js";
 import { REVIEW_ENTRY, createRuntime, latestEntryId, reseedCursor, reviewTurn, type IsolatedCall, type WatcherRuntime } from "./lib/watcher.js";
 import { registerAdvisor, type AdvisorHandle } from "./commands/advisor.js";
 import { setAdvisorBridge, setAdvisorRegistry } from "./configPanel.js";
+import { childFactoryDepth, isChildSession } from "../../lib/child-session.js";
 
 // ponytail: test-only injection — real calls use runIsolatedChain (watcher's default); tests swap it.
 let testIsolated: IsolatedCall | undefined;
@@ -136,6 +137,7 @@ export default function advisorModule(pi: ExtensionAPI): void {
   });
 
   pi.on("session_start", (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
     const sessionId = ctx.sessionManager.getSessionId?.();
     const fresh = runtimeSessionId !== sessionId;
     runtimeSessionId = sessionId;
@@ -233,11 +235,14 @@ export default function advisorModule(pi: ExtensionAPI): void {
 
   // /config bridge: the panel reads effective settings and, on save, applies
   // them here — the section edits need no /reload (munin/classifier precedent).
-  setAdvisorBridge({
-    read: () => loadAdvisorSettings(cwd, trusted),
-    apply: (next, ctx) => {
-      applySettings(next, ctx);
-      handle?.sync(ctx);
-    },
-  });
+  // Child factories must not overwrite the host session's live bridge.
+  if (childFactoryDepth() === 0) {
+    setAdvisorBridge({
+      read: () => loadAdvisorSettings(cwd, trusted),
+      apply: (next, ctx) => {
+        applySettings(next, ctx);
+        handle?.sync(ctx);
+      },
+    });
+  }
 }

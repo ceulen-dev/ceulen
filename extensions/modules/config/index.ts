@@ -23,7 +23,8 @@
 import { SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { builtinToolRows, DEFAULT_TOOLS_PREFIX, nextDefaultTools, startupToolSet, writeDefaultTools } from "./defaultTools.js";
 import { openConfigPanel, row, type PanelGroup } from "../../lib/panel.js";
-import { agentDirs, MODULES, type ModuleConfig, type ModuleLoadDeps } from "../../lib/registry.js";
+import type { ModuleConfig, ModuleLoadDeps } from "../../lib/registry.js";
+import { agentDirs } from "../../lib/settings-io.js";
 import { buildPiSettingsGroups, isPiKey, PI_TAB_ORDER, type PiMenuLookup } from "./piSettings.js";
 import { buildPluginsGroups, isPluginsKey, openPluginsWorking, savePlugins } from "./plugins.js";
 
@@ -134,26 +135,26 @@ export default function configModule(pi: ExtensionAPI, deps?: ModuleLoadDeps): v
   // One contribution factory per module that opted in, keyed by module name.
   // Each factory closes over the module's OWN guarded pi (see ModuleLoadDeps),
   // so a save that re-registers a provider stays the owner's claim.
-  const factories = deps?.configContribs ?? new Map<string, () => ModuleConfig>();
-
-  // A contribution FACTORY that throws runs OUTSIDE `assemble()`, so it needs
-  // its own guard — otherwise one broken module's factory still costs the
-  // whole panel. Failures are collected once per /config open and seeded into
-  // assemble()'s `failed` list, so the "Failed sections" tab discloses them and
-  // assemble() stays rebuildable (rebuildOnCommit).
-  const factoryFailures: { name: string; message: string }[] = [];
-  const contributions: { name: string; cfg: ModuleConfig }[] = [];
-  for (const [name, factory] of factories) {
-    try {
-      contributions.push({ name, cfg: factory() });
-    } catch (e) {
-      factoryFailures.push({ name, message: e instanceof Error ? e.message : String(e) });
-    }
-  }
+  const factories = deps?.configContribs ?? new Map<string, () => ModuleConfig | Promise<ModuleConfig>>();
 
   pi.registerCommand("config", {
     description: "Central settings panel for all ceulen modules.",
     handler: async (args, ctx) => {
+      // Build fresh per-open working copies: a cancelled Esc edit must never
+      // leak into the next /config open, baselines must reflect post-startup
+      // .env ingestion and external command changes, and startup/child sessions
+      // must pay zero config-read overhead. A throwing factory is isolated into
+      // the "Failed sections" tab.
+      const factoryFailures: { name: string; message: string }[] = [];
+      const contributions: { name: string; cfg: ModuleConfig }[] = [];
+      for (const [name, factory] of factories) {
+        try {
+          contributions.push({ name, cfg: await factory() });
+        } catch (e) {
+          factoryFailures.push({ name, message: e instanceof Error ? e.message : String(e) });
+        }
+      }
+
       const sub = String(args ?? "").trim().toLowerCase();
       const pluginsWorking = openPluginsWorking();
       // Pi core settings: an OWN SettingsManager instance over the same files

@@ -8,7 +8,7 @@
 // `router.key`; baseUrl from GLOBAL settings.json `router.baseUrl` (or
 // ROUTER_BASE_URL env). Prints a value × route matrix of HTTP status.
 //
-// Usage: node extensions/scripts/probe-thinking.mjs [pattern]
+// Usage: node scripts/probe-thinking.mjs [pattern]
 //   pattern — optional id substring filter (default "glm-5.3")
 
 import { existsSync, readFileSync } from "node:fs";

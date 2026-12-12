@@ -18,6 +18,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import { skillsRoot } from "../../lib/skill-path.js";
+import { isChildSession } from "../../lib/child-session.js";
 
 import { formatA11ySummary, runA11yAudit } from "./lib/a11y";
 import { formatPdfText, parsePagesParam, readPdfText } from "./lib/pdf";
@@ -46,7 +47,7 @@ import {
   geminiResearch,
   describeGeminiError,
 } from "./lib/gemini";
-import { cookieStoreSnapshot } from "./lib/gemini-auth";
+import { cookieStoreSnapshot, stopKeepalive } from "./lib/gemini-auth";
 import {
   generateImageWithFallback,
   loadImageApiConfig,
@@ -136,18 +137,17 @@ export async function toImageBlock(file: string): Promise<{ type: "image"; data:
 // the guidance travels with the package and disappears when pi-web is absent.
 const WEB_ROUTING_GUIDANCE = `## Web Tool Routing (pi-web)
 
+Direct tools:
 - **web_search** — web search (auto: SearXNG → Brave → Firecrawl; force via \`backend\`, tune via \`engines\`).
 - **web_extract** — URL → markdown (auto: static JSDOM → dynamic Firecrawl → full Crawl4AI → agy; force via \`mode\`; prompt+schema for JSON extraction).
-- **web_map** — discover site URLs (Firecrawl Map).
-- **web_crawl** — multi-page crawl: \`mode: "light"\` (Firecrawl, url) or \`mode: "full"\` (Crawl4AI, urls[]).
-- **web_screenshot** / **web_pdf** — page capture (Crawl4AI).
-- **web_interact** — drive a real headless Chrome session: trusted click/type/press, JS evaluate, wait_for, screenshots + scrollWidth probe (use to verify UI behavior, not just looks).
-- **web_research** — AI-synthesized research via Gemini web (mode "ask" = grounded answer, guest OK; mode "research" = Deep Research report — plan, autonomous web browsing, cited report; takes minutes when available).
-- **web_image** — text→image generation (auto: Gemini web → ChatGPT web via CHATGPT_WEB_AUTH_KEY / codex login → Z.ai GLM-Image → custom OpenAI-images endpoint; \`model\`/\`n\`/\`size\` params).
-- **web_chat** — one-off chat completion — ChatGPT web (CHATGPT_WEB_AUTH_KEY / codex login; default when configured) or an OpenAI-compatible gateway (\`WEB_CHAT_API_BASE_URL\`; non-streaming).
-- **web_status** — provider config + health.
 
-Rules: Firecrawl Search is weak on domain-specific queries — prefer SearXNG/Brave; Firecrawl Scrape fails on bot-protected sites — use Crawl4AI (\`mode: "full"\`) then agy (\`mode: "agy"\`); cite source URLs.`;
+Deferred tools (load on demand via \`tool_search\` with exact name, \`limit: 1\`):
+- **web_map** / **web_crawl** — site URL discovery and multi-page crawl (Firecrawl / Crawl4AI).
+- **web_screenshot** / **web_pdf** / **web_a11y** — page capture & axe accessibility audit (local headless Chrome for local/private URLs, Crawl4AI for remote).
+- **web_interact** — headless Chrome interaction (click/type/press/evaluate/wait_for) for verifying UI behavior.
+- **web_research** / **web_image** / **web_chat** / **read_pdf** / **web_status** — Gemini research, image gen, one-off chat, PDF extraction, provider health.
+
+Rules: prefer SearXNG/Brave over Firecrawl (Firecrawl Search is weak on domain-specific queries); use Crawl4AI (\`mode: "full"\`) or agy (\`mode: "agy"\`) for bot-protected sites; cite source URLs.`;
 
 
 // ---------------------------------------------------------------------------
@@ -1033,9 +1033,20 @@ export default function piWebExtension(pi: ExtensionAPI) {
   // Inject the backend-selection protocol only when a web_* tool is actually
   // active, so recon agents / sessions without pi-web carry zero overhead.
   pi.on("before_agent_start", async (event) => {
-    const active = event.systemPromptOptions?.selectedTools ?? pi.getActiveTools();
-    if (!active.some((t) => t.startsWith("web_"))) return;
+    // Pi's systemPromptOptions.selectedTools only lists built-in tools and
+    // omits extension tools; union with pi.getActiveTools() while respecting
+    // any hiddenTools mask so both real Pi runtime and explicit overrides work.
+    const opts = (event as { systemPromptOptions?: { selectedTools?: string[]; hiddenTools?: string[] } }).systemPromptOptions;
+    const hidden = new Set(opts?.hiddenTools ?? []);
+    const selected = (opts?.selectedTools ?? []).filter((t) => !hidden.has(t));
+    const active = (pi.getActiveTools?.() ?? []).filter((t) => !hidden.has(t));
+    if (!selected.some((t) => t.startsWith("web_")) && !active.some((t) => t.startsWith("web_"))) return;
     return { systemPrompt: `${event.systemPrompt}\n\n${WEB_ROUTING_GUIDANCE}` };
+  });
+
+  pi.on("session_shutdown", (_event, ctx) => {
+    if (isChildSession(ctx.sessionManager)) return;
+    stopKeepalive();
   });
 
 }

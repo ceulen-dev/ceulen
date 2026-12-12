@@ -427,7 +427,7 @@ describe("guards and rendering", () => {
       join(tmpAgentDir(), "logs"),
     );
     assert.ok(text.includes("cd '/home/50\\%'"), "cwd % unescaped");
-    assert.ok(text.includes("pi -p --no-session 'run date +\\%F and report 50\\% done'"), "prompt % unescaped");
+    assert.ok(text.includes("pi -p --no-session -- 'run date +\\%F and report 50\\% done'"), "prompt % unescaped");
     assert.ok(text.includes("daily.log' 2>&1"), "redirect intact");
   });
 
